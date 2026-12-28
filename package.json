@@ -1,7 +1,7 @@
 {
   "name": "shyrly",
   "productName": "Shyrly",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Drag-and-drop file sharing between devices on your local network",
   "author": "Muhammad Salah",
@@ -34,9 +34,12 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@peculiar/x509": "^1.14.3",
     "selfsigned": "^5.5.0",
-    "yazl": "^3.3.1"
+    "yazl": "^3.3.1",
+    "zod": "^4.6.7"
   },
   "build": {
     "appId": "com.shyrly.app",

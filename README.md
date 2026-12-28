@@ -22,7 +22,13 @@ To make sure a computer is the one you think it is, open it and choose **Verify*
 - Drop them anywhere else, paste them, or use **Add files** and **Add folder** to collect them first, then press **Send**. With **All devices** open they go to everyone online.
 - Received files land in `Downloads/Shyrly`. Nothing is ever overwritten.
 
-Windows Firewall often blocks Shyrly without asking. The app then shows a notice with an **Allow** button, which adds a rule for the local network only. The ports are TCP 53531 (computers), TCP 53532 and 53533 (phones) and UDP 53530 (discovery). If a computer still does not show up, use **+** to add it by IP address.
+Windows Firewall often blocks Shyrly without asking. The app then shows a notice with a **Fix firewall** button, which adds a rule for the local network only. The ports are TCP 53531 (computers), TCP 53532 and 53533 (phones) and UDP 53530 (discovery). If a computer still does not show up, use **+** to add it by IP address.
+
+### Agents
+
+Agents such as Claude Code and Codex can send files for you: "send the report to my phone". Turn it on under **Settings, Agent access**, and copy the setup for your agent. Shyrly has to be open.
+
+Shyrly asks you before anything leaves, and lists the real path of every file. For verified computers and encrypted phones you can choose to always allow it. Files that look like passwords or keys are asked about every time.
 
 ## Develop
 
@@ -66,3 +72,12 @@ To run a second copy on the same computer, start it with its own data folder: se
 ### Tailscale
 
 Multicast does not cross a tailnet, so every 15 seconds `src/core/tailscale.ts` reads `tailscale status --json` and Shyrly asks the user's own online computers whether they run it. Shared, tagged and other people's devices are left alone, but can be added by address. A device that is reachable both ways is reached through the local network. The search can be turned off in Settings.
+
+### Agents
+
+`src/core/agents.ts` is an MCP server on `127.0.0.1:53534`. It only runs while agent access is on.
+
+- **Tools:** `list_devices`, `send_files`, `get_transfer` and `cancel_transfer`. Agents cannot accept files, connect devices, change settings or see transfers that no agent started.
+- **Access:** every request needs the key. Requests from websites are refused by their `Origin` and `Host` headers.
+- **Approval:** the list of files is fixed before the user is asked, and exactly that list is sent. Network paths are refused before they are opened, because opening one gives the user's Windows login to that server.
+- **Limits:** this protects against an agent that was tricked into using these tools. It cannot stop a program that already runs with the user's rights, which could read the key or send files by itself. The check for secrets goes by file name, so a renamed file gets past it.

@@ -134,6 +134,11 @@ const handlers: Handlers = {
   startVerification: (id) => node.startVerification(id),
   finishVerification: async (matches) => node.finishVerification(matches),
   unverify: async (id) => node.unverify(id),
+  setAgentAccess: (enabled) => node.setAgentAccess(enabled),
+  getAgentSetup: async () => node.agentSetup(),
+  resetAgentKey: async () => node.resetAgentKey(),
+  answerAgent: async (id, allow, always) => node.answerAgent(id, allow, always),
+  disallowAgents: async (id) => node.disallowAgents(id),
   forgetPhone: (id) => node.forgetPhone(id),
   isFirewallBlocking: async () => isBlockedByFirewall((await phoneInterfaces())[0]?.name),
   allowThroughFirewall: async () => {
@@ -178,6 +183,12 @@ async function main(): Promise<void> {
   node.on('offer', (transfer) => {
     if (!window?.isFocused()) window?.flashFrame(true)
     notify(`${transfer.peerName} wants to send you files`, describe(transfer))
+  })
+  node.on('agentRequest', (request) => {
+    if (!window?.isFocused()) window?.flashFrame(true)
+    const [first, ...more] = request.items
+    const what = more.length === 0 ? first!.name : `${first!.name} and ${more.length} more`
+    notify(`${request.agent} wants to send files to ${request.peerName}`, `${what}. Open Shyrly to answer.`)
   })
   node.on('verify', ({ peerName }) => {
     if (!window?.isFocused()) window?.flashFrame(true)

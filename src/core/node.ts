@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, rename, rm, statfs } from 'node:fs/promises'
+import { mkdir, realpath, rename, rm, statfs } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server } from 'node:https'
 import type { AddressInfo } from 'node:net'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { TLSSocket } from 'node:tls'
 import type {
+  AgentRequest,
   AppState,
   Device,
   EditableSettings,
@@ -19,13 +20,16 @@ import type {
   TransferItem,
   Verification,
 } from '../shared/types'
+import { AgentServer, type AgentTransfer } from './agents'
 import { Connection, peerIdOf, readJson, WrongDeviceError } from './connection'
 import { type Announcement, LanDiscovery } from './discovery'
 import { type Identity, loadIdentity } from './identity'
+import { UserError } from './errors'
 import { reply } from './http'
 import { lanInterfaces, parseAddress } from './network'
-import { type PlannedFile, planSend, safeSegments, uniqueName } from './paths'
+import { MAX_FILES, type PlannedFile, planSend, safeSegments, type SendPlan, uniqueName } from './paths'
 import { isPhone, PhoneServer } from './phones'
+import { looksSecret } from './secrets'
 import { JsonFile } from './store'
 import { isTailscaleAddress, readTailnet, type Tailnet } from './tailscale'
 import { codeFor, commitTo, isNonce, newNonce } from './verification'
@@ -34,6 +38,7 @@ export const DEFAULT_PORT = 53531
 export const DISCOVERY_PORT = 53530
 export const PHONE_PORT = 53532
 export const ENCRYPTED_PHONE_PORT = 53533
+export const AGENT_PORT = 53534
 
 const LAN_TTL_MS = 10_000
 const DIRECT_TTL_MS = 16_000
@@ -43,7 +48,8 @@ const TAILNET_TTL_MS = 40_000
 const VERIFY_MS = 3 * 60_000
 const IDLE_TIMEOUT_MS = 45_000
 const MAX_HISTORY = 200
-const MAX_FILES = 100_000
+const MAX_AGENT_REQUESTS = 10
+const AGENT_REQUEST_MS = 10 * 60_000
 const MAX_WAITING_PER_DEVICE = 10
 const CHUNK_BYTES = 1 << 20
 
@@ -57,6 +63,7 @@ export interface NodeOptions {
   discoveryPort?: number
   phonePort?: number
   encryptedPhonePort?: number
+  agentPort?: number
   /** Replaced in tests. */
   readTailnet?: () => Promise<Tailnet | undefined>
   /** Turn off to only reach devices added by address. */
@@ -104,13 +111,13 @@ interface Incoming {
   lastActivity: number
 }
 
-/** Errors whose message is written for the person using the app. */
-export class UserError extends Error {}
+export { UserError }
 
 export class ShareNode extends EventEmitter<{
   change: []
   offer: [Transfer]
   verify: [Verification]
+  agentRequest: [AgentRequest]
   finished: [Transfer]
 }> {
   private identity!: Identity
@@ -119,6 +126,10 @@ export class ShareNode extends EventEmitter<{
   private readonly settings: JsonFile<Settings>
   private readonly history: JsonFile<Transfer[]>
   private readonly phones: PhoneServer
+  private readonly agents: AgentServer
+  private readonly agentRequests = new Map<string, { request: AgentRequest; plan: SendPlan; paths: string[] }>()
+  /** Requests that never became a transfer, so agents can still ask what happened. */
+  private readonly refusedRequests = new Map<string, AgentTransfer>()
   private readonly peers = new Map<string, Peer>()
   private readonly incoming = new Map<string, Incoming>()
   private readonly outgoing = new Map<string, AbortController>()
@@ -142,6 +153,8 @@ export class ShareNode extends EventEmitter<{
       tailscale: true,
       trusted: [],
       verified: [],
+      agentAccess: false,
+      agentDevices: [],
       addresses: [],
     })
     this.history = new JsonFile<Transfer[]>(join(options.dataDir, 'history.json'), [])
@@ -176,6 +189,13 @@ export class ShareNode extends EventEmitter<{
       finish: (transfer, status, error) => this.finish(transfer, status, error),
       changed: () => this.changed(),
     })
+    this.agents = new AgentServer(options.dataDir, options.agentPort ?? AGENT_PORT, {
+      devices: () => this.devicesForAgents(),
+      requestSend: (agent, device, paths) => this.requestSend(agent, device, paths),
+      describe: (id) => this.describeForAgents(id),
+      cancelRequest: (id) => this.cancelForAgents(id),
+      waitFor: (id, timeout) => this.waitForAgentTransfer(id, timeout),
+    })
   }
 
   get id(): string {
@@ -199,6 +219,9 @@ export class ShareNode extends EventEmitter<{
       this.discovery.start()
     }
     await this.phones.start().catch((error) => console.warn('Phones cannot connect', error))
+    if (this.settings.value.agentAccess) {
+      await this.agents.start().catch((error) => console.warn('Agents cannot connect', error))
+    }
     const probe = (): void => {
       for (const address of this.settings.value.addresses) void this.probe(address).catch(() => {})
     }
@@ -219,6 +242,7 @@ export class ShareNode extends EventEmitter<{
     }
     await this.discovery?.stop()
     await this.phones.stop()
+    await this.agents.stop()
     this.server?.closeAllConnections()
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
     this.settings.flush()
@@ -265,6 +289,8 @@ export class ShareNode extends EventEmitter<{
       phones: this.phones.list(),
       hasTailscale: this.tailnet !== undefined,
       ...(this.verification && { verification: this.verification }),
+      agentsRunning: this.agents.running,
+      agentRequests: [...this.agentRequests.values()].map(({ request }) => request),
       transfers: this.history.value,
     }
   }
@@ -384,8 +410,7 @@ export class ShareNode extends EventEmitter<{
   unverify(deviceId: string): void {
     const settings = this.settings.value
     settings.verified = settings.verified.filter((device) => device.id !== deviceId)
-    this.settings.save()
-    this.changed()
+    this.disallowAgents(deviceId)
   }
 
   private showCode(peerId: string, code: string): void {
@@ -421,6 +446,187 @@ export class ShareNode extends EventEmitter<{
     reply(res, 200, {})
   }
 
+  // Agents
+
+  async setAgentAccess(enabled: boolean): Promise<void> {
+    if (enabled) await this.agents.start()
+    else await this.agents.stop()
+    if (!enabled) for (const id of [...this.agentRequests.keys()]) this.refuse(id, 'cancelled', 'Agent access was turned off.')
+    this.settings.value.agentAccess = enabled
+    this.settings.save()
+    this.changed()
+  }
+
+  agentSetup(): { url: string; key: string } {
+    return this.agents.setup()
+  }
+
+  resetAgentKey(): void {
+    this.agents.resetKey()
+  }
+
+  disallowAgents(deviceId: string): void {
+    const settings = this.settings.value
+    settings.agentDevices = settings.agentDevices.filter((device) => device.id !== deviceId)
+    this.settings.save()
+    this.changed()
+  }
+
+  /** The user's answer to a request. This is the only way a request turns into a transfer. */
+  answerAgent(id: string, allow: boolean, always: boolean): void {
+    const entry = this.agentRequests.get(id)
+    if (!entry) return
+    if (!allow) return this.refuse(id, 'declined', 'The user declined this. Do not try again unless they ask.')
+    const { request, plan, paths } = entry
+    this.agentRequests.delete(id)
+    if (always && this.isSafeForAgents(request.peerId)) {
+      this.settings.value.agentDevices.push({ id: request.peerId, name: request.peerName })
+      this.settings.save()
+    }
+    this.startSending(request.peerId, plan, paths, { id, agent: request.agent })
+  }
+
+  /** Only where it is certain who receives the files and nobody else can read them. */
+  private isSafeForAgents(deviceId: string): boolean {
+    return isPhone(deviceId)
+      ? this.phones.isEncrypted(deviceId)
+      : this.settings.value.verified.some((device) => device.id === deviceId)
+  }
+
+  private skipsQuestion(deviceId: string): boolean {
+    const listed = this.settings.value.agentDevices.some((device) => device.id === deviceId)
+    return listed && this.isSafeForAgents(deviceId)
+  }
+
+  private devicesForAgents(): object[] {
+    const { verified } = this.settings.value
+    return this.snapshot().devices.map(({ id, name, kind, online, encrypted }) => ({
+      id,
+      name,
+      kind,
+      online,
+      encrypted,
+      verified: verified.some((device) => device.id === id),
+      needsApproval: !this.skipsQuestion(id),
+    }))
+  }
+
+  private async requestSend(agent: string, wanted: string, given: string[]): Promise<string> {
+    const { devices } = this.snapshot()
+    const matches = devices.filter(
+      ({ id, name }) => id === wanted || name.toLowerCase() === wanted.trim().toLowerCase(),
+    )
+    if (matches.length === 0) throw new UserError(`There is no device called "${wanted}". Use list_devices.`)
+    if (matches.length > 1) throw new UserError(`Several devices are called "${wanted}". Use the id instead.`)
+    const device = matches[0]!
+    if (!device.online) throw new UserError(`${device.name} is offline.`)
+    if (this.agentRequests.size >= MAX_AGENT_REQUESTS) {
+      throw new UserError('Too many requests are already waiting for the user.')
+    }
+
+    const { paths, plan } = await this.planForAgent(given)
+    const secrets = plan.files.map((file) => file.source).filter(looksSecret)
+    const id = randomUUID()
+    if (secrets.length === 0 && this.skipsQuestion(device.id)) {
+      this.startSending(device.id, plan, paths, { id, agent })
+      return id
+    }
+    const request: AgentRequest = {
+      id,
+      agent,
+      peerId: device.id,
+      peerName: device.name,
+      items: plan.items.map((item, index) => ({ ...item, path: visible(paths[index]!) })),
+      fileCount: plan.files.length,
+      totalBytes: plan.totalBytes,
+      secrets: secrets.slice(0, 20).map(visible),
+      canAlwaysAllow: secrets.length === 0 && this.isSafeForAgents(device.id),
+      createdAt: Date.now(),
+    }
+    this.agentRequests.set(id, { request, plan, paths })
+    this.changed()
+    this.emit('agentRequest', request)
+    return id
+  }
+
+  private async planForAgent(given: string[]): Promise<{ paths: string[]; plan: SendPlan }> {
+    for (const path of given) {
+      // Opening a network path sends the Windows login to that server, so these are refused untouched.
+      if (/^[\\/]{2}/.test(path)) throw new UserError('Network paths are not allowed. Copy the file here first.')
+      if (!isAbsolute(path)) throw new UserError(`Use an absolute path instead of "${path}".`)
+    }
+    try {
+      // Follows links, so the user is shown what is really sent.
+      const paths = [...new Set(await Promise.all(given.map((path) => realpath(path))))]
+      if (paths.some((path) => /^[\\/]{2}/.test(path))) throw new UserError('Network paths are not allowed.')
+      const plan = await planSend(paths)
+      if (plan.files.length === 0) throw new UserError('There are no files in that folder.')
+      const own = await realpath(this.options.dataDir)
+      const isOwn = ({ source }: PlannedFile) => {
+        const path = relative(own, source)
+        return !path.startsWith('..') && !isAbsolute(path)
+      }
+      if (plan.files.some(isOwn)) throw new UserError("Shyrly's own keys and settings cannot be sent.")
+      return { paths, plan }
+    } catch (error) {
+      throw error instanceof UserError ? error : new UserError(describeError(error))
+    }
+  }
+
+  private describeForAgents(id: string): AgentTransfer | undefined {
+    if (this.agentRequests.has(id)) {
+      const detail = 'The user has to approve this in the Shyrly window. Tell them, then check again later.'
+      return { id, status: 'needs_approval', detail }
+    }
+    const transfer = this.transfer(id)
+    // Agents only get to see what agents started.
+    if (!transfer?.agent) return this.refusedRequests.get(id)
+    const { status, error, peerName, peerId, doneBytes, totalBytes } = transfer
+    const waiting = isPhone(peerId)
+      ? `The user has to tap Save on ${peerName}.`
+      : `Waiting for ${peerName} to accept.`
+    const details = {
+      waiting,
+      active: `${doneBytes} of ${totalBytes} bytes sent.`,
+      done: `${peerName} has the files.`,
+      declined: `${peerName} declined.`,
+      cancelled: 'This was cancelled.',
+      failed: 'This failed.',
+    }
+    return { id, status, detail: error ?? details[status] }
+  }
+
+  private async cancelForAgents(id: string): Promise<boolean> {
+    if (this.agentRequests.has(id)) this.refuse(id, 'cancelled', 'This was cancelled.')
+    else if (this.transfer(id)?.agent) await this.cancel(id)
+    else return false
+    return true
+  }
+
+  private refuse(id: string, status: string, detail: string): void {
+    if (!this.agentRequests.delete(id)) return
+    this.refusedRequests.set(id, { id, status, detail })
+    if (this.refusedRequests.size > 100) this.refusedRequests.delete(this.refusedRequests.keys().next().value!)
+    this.changed()
+  }
+
+  private waitForAgentTransfer(id: string, timeout: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.off('change', check)
+        resolve()
+      }
+      const check = (): void => {
+        const transfer = this.transfer(id)
+        if (transfer ? !isOpen(transfer) : !this.agentRequests.has(id)) done()
+      }
+      const timer = setTimeout(done, timeout)
+      this.on('change', check)
+      check()
+    })
+  }
+
   // Phones
 
   openPairing(): Promise<PhoneLink[]> {
@@ -437,6 +643,7 @@ export class ShareNode extends EventEmitter<{
     }
     this.peers.delete(phoneId)
     this.untrust(phoneId)
+    this.disallowAgents(phoneId)
     await this.phones.forget(phoneId)
   }
 
@@ -457,28 +664,33 @@ export class ShareNode extends EventEmitter<{
       throw new UserError(describeError(error))
     }
     if (plan.files.length === 0) throw new UserError('There are no files in that folder.')
-    if (plan.files.length > MAX_FILES) {
-      throw new UserError(`That is more than ${MAX_FILES.toLocaleString('en')} files. Zip the folder first.`)
+    for (const peerId of deviceIds) this.startSending(peerId, plan, paths)
+  }
+
+  private startSending(
+    peerId: string,
+    plan: SendPlan,
+    sourcePaths: string[],
+    { id = randomUUID(), agent }: { id?: string; agent?: string } = {},
+  ): void {
+    const transfer: Transfer = {
+      id,
+      direction: 'out',
+      peerId,
+      peerName: this.nameOf(peerId),
+      items: plan.items,
+      fileCount: plan.files.length,
+      totalBytes: plan.totalBytes,
+      doneBytes: 0,
+      speed: 0,
+      status: 'waiting',
+      createdAt: Date.now(),
+      sourcePaths,
+      ...(agent && { agent }),
     }
-    for (const peerId of deviceIds) {
-      const transfer: Transfer = {
-        id: randomUUID(),
-        direction: 'out',
-        peerId,
-        peerName: this.nameOf(peerId),
-        items: plan.items,
-        fileCount: plan.files.length,
-        totalBytes: plan.totalBytes,
-        doneBytes: 0,
-        speed: 0,
-        status: 'waiting',
-        createdAt: Date.now(),
-        sourcePaths: paths,
-      }
-      this.record(transfer)
-      if (isPhone(peerId)) this.phones.send(transfer, plan.files)
-      else void this.runOutgoing(transfer, plan.files)
-    }
+    this.record(transfer)
+    if (isPhone(peerId)) this.phones.send(transfer, plan.files)
+    else void this.runOutgoing(transfer, plan.files)
   }
 
   async sendAgain(id: string): Promise<void> {
@@ -968,6 +1180,9 @@ export class ShareNode extends EventEmitter<{
   private tick(): void {
     const now = Date.now()
     if (this.verification && this.verification.expiresAt < now) this.finishVerification(false)
+    for (const [id, { request }] of this.agentRequests) {
+      if (request.createdAt + AGENT_REQUEST_MS < now) this.refuse(id, 'expired', 'The user did not answer in time.')
+    }
     for (const [id, peer] of this.peers) {
       const before = peer.routes.size
       for (const [address, route] of peer.routes) {
@@ -1033,6 +1248,9 @@ export class ShareNode extends EventEmitter<{
 
 export const isOpen = (transfer: Transfer): boolean =>
   transfer.status === 'waiting' || transfer.status === 'active'
+
+/** Hidden characters can make a file name read like a different one. */
+const visible = (path: string): string => path.replace(/[\p{Cc}\p{Cf}]/gu, '\ufffd')
 
 const cleanName = (name: string): string =>
   name

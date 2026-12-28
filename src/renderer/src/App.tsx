@@ -2,6 +2,8 @@ import { LockOpen, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppState, PickedPath } from '../../shared/types'
 import { AddDeviceDialog } from './AddDeviceDialog'
+import { AgentDialog } from './AgentDialog'
+import { AgentRequests } from './AgentRequests'
 import { Composer } from './Composer'
 import { ConnectPhoneDialog } from './ConnectPhoneDialog'
 import { FirewallNotice, useFirewall } from './FirewallNotice'
@@ -22,7 +24,7 @@ export function App() {
   const [selected, setSelected] = useState(ALL)
   const [staged, setStaged] = useState<PickedPath[]>([])
   const [dragOver, setDragOver] = useState<string>()
-  const [open, setOpen] = useState<'settings' | 'add' | 'phone'>()
+  const [open, setOpen] = useState<'settings' | 'add' | 'phone' | 'agents'>()
   const [error, setError] = useState<string>()
   const firewall = useFirewall()
 
@@ -172,6 +174,7 @@ export function App() {
         />
         <div className="dock">
           <FirewallNotice firewall={firewall} />
+          <AgentRequests state={state} run={run} />
           <Offers state={state} run={run} />
           {error && (
             <div className="error" role="alert">
@@ -196,7 +199,15 @@ export function App() {
       {state.verification && (
         <VerifyDialog key={state.verification.code} verification={state.verification} run={run} />
       )}
-      {open === 'settings' && <SettingsDialog state={state} run={run} onClose={() => setOpen(undefined)} />}
+      {open === 'settings' && (
+        <SettingsDialog
+          state={state}
+          run={run}
+          onAgents={() => setOpen('agents')}
+          onClose={() => setOpen(undefined)}
+        />
+      )}
+      {open === 'agents' && <AgentDialog state={state} run={run} onClose={() => setOpen(undefined)} />}
       {open === 'phone' && (
         <ConnectPhoneDialog state={state} firewall={firewall} onClose={() => setOpen(undefined)} />
       )}

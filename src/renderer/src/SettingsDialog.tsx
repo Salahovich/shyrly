@@ -9,7 +9,14 @@ const themes: [ThemeChoice, string][] = [
   ['dark', 'Dark'],
 ]
 
-export function SettingsDialog({ state, run, onClose }: { state: AppState; run: Run; onClose: () => void }) {
+interface Props {
+  state: AppState
+  run: Run
+  onAgents: () => void
+  onClose: () => void
+}
+
+export function SettingsDialog({ state, run, onAgents, onClose }: Props) {
   const { settings } = state
   const [name, setName] = useState(settings.name)
   const saveName = (): void => {
@@ -77,6 +84,22 @@ export function SettingsDialog({ state, run, onClose }: { state: AppState; run: 
           />
         </label>
       )}
+
+      <div className="setting">
+        <div>
+          <h3>Agent access</h3>
+          <p>{settings.agentAccess ? 'On. Agents ask here before they send.' : 'Let Claude Code, Codex and others send files.'}</p>
+        </div>
+        <button
+          className="button"
+          onClick={() => {
+            saveName()
+            onAgents()
+          }}
+        >
+          Set up
+        </button>
+      </div>
 
       <div className="setting">
         <h3 id="theme-label">Theme</h3>

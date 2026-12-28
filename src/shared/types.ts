@@ -42,6 +42,8 @@ export interface Transfer {
   speed: number
   status: TransferStatus
   error?: string
+  /** Name of the agent that asked for this, if one did. */
+  agent?: string
   createdAt: number
   finishedAt?: number
   /** Incoming: where the items were saved. */
@@ -72,6 +74,23 @@ export interface Verification {
   code: string
 }
 
+/** An agent wants to send something and waits for the user's answer. */
+export interface AgentRequest {
+  id: string
+  agent: string
+  peerId: string
+  peerName: string
+  /** Real locations, with links already followed. */
+  items: (TransferItem & { path: string })[]
+  fileCount: number
+  totalBytes: number
+  /** Files that look like they hold passwords or keys. */
+  secrets: string[]
+  /** Whether the device is safe enough to skip the question next time. */
+  canAlwaysAllow: boolean
+  createdAt: number
+}
+
 export interface TrustedDevice {
   id: string
   name: string
@@ -88,6 +107,9 @@ export interface Settings {
   trusted: TrustedDevice[]
   /** Devices whose code was compared on both screens. */
   verified: TrustedDevice[]
+  agentAccess: boolean
+  /** Devices agents may send to without asking. */
+  agentDevices: TrustedDevice[]
   /** Devices added by hand, as host or host:port. */
   addresses: string[]
 }
@@ -101,6 +123,8 @@ export interface AppState {
   phones: PairedPhone[]
   hasTailscale: boolean
   verification?: Verification
+  agentsRunning: boolean
+  agentRequests: AgentRequest[]
   /** Newest last. */
   transfers: Transfer[]
 }
@@ -140,6 +164,12 @@ export interface ShyrlyApi {
   startVerification(deviceId: string): Promise<void>
   finishVerification(matches: boolean): Promise<void>
   unverify(deviceId: string): Promise<void>
+  setAgentAccess(enabled: boolean): Promise<void>
+  /** Contains the secret key, so it is only read when the user opens the setup. */
+  getAgentSetup(): Promise<{ url: string; key: string }>
+  resetAgentKey(): Promise<void>
+  answerAgent(requestId: string, allow: boolean, always: boolean): Promise<void>
+  disallowAgents(deviceId: string): Promise<void>
   forgetPhone(phoneId: string): Promise<void>
   isFirewallBlocking(): Promise<boolean>
   allowThroughFirewall(): Promise<void>

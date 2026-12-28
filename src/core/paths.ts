@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { PickedPath, TransferItem } from '../shared/types'
+import { UserError } from './errors'
 
 export interface PlannedFile {
   source: string
@@ -17,6 +18,9 @@ export interface SendPlan {
   files: PlannedFile[]
   totalBytes: number
 }
+
+/** Far more than anyone sends on purpose, and a stop for "send C:\\". */
+export const MAX_FILES = 100_000
 
 /** Expands picked files and folders into the flat list that gets sent. */
 export async function planSend(paths: string[]): Promise<SendPlan> {
@@ -46,6 +50,9 @@ async function walk(dir: string, prefix: string, item: number, files: PlannedFil
     const source = join(dir, entry.name)
     const path = `${prefix}/${entry.name}`
     // Symlinks are neither, so links that point outside the folder are left out.
+    if (files.length > MAX_FILES) {
+      throw new UserError(`That is more than ${MAX_FILES.toLocaleString('en')} files. Zip the folder first.`)
+    }
     if (entry.isDirectory()) await walk(source, path, item, files)
     else if (entry.isFile()) files.push({ source, path, size: (await stat(source)).size, item })
   }

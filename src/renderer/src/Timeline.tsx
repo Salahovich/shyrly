@@ -133,6 +133,7 @@ function TransferRow({ transfer, showPeer, run }: { transfer: Transfer; showPeer
       </div>
       <footer>
         <span className="transfer-status">{statusText(transfer)}</span>
+        {transfer.agent && <span>Asked by {transfer.agent}</span>}
         {!open && <time>{formatTime(transfer.finishedAt ?? transfer.createdAt)}</time>}
         {open && (
           <button className="text-button" onClick={() => run(() => window.shyrly.cancel(id))}>

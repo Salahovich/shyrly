@@ -21,6 +21,7 @@ const makeNode = (name: string, discoveryPort?: number) =>
     port: 0,
     phonePort: 0,
     encryptedPhonePort: 0,
+    agentPort: 0,
     readTailnet: async () => undefined,
     discovery: discoveryPort !== undefined,
     discoveryPort,

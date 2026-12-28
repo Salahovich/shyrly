@@ -41,7 +41,7 @@ export function FirewallNotice({ firewall }: { firewall: Firewall }) {
         </p>
       </div>
       <button className="button" disabled={firewall.allowing} onClick={firewall.allow}>
-        {firewall.allowing ? 'Waiting for Windows' : 'Allow'}
+        {firewall.allowing ? 'Waiting for Windows' : 'Fix firewall'}
       </button>
     </div>
   )
