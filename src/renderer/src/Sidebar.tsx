@@ -1,4 +1,4 @@
-import { Monitor, MonitorSmartphone, Plus, QrCode, Settings, Smartphone } from 'lucide-react'
+import { Monitor, MonitorSmartphone, Plus, QrCode, Settings, ShieldCheck, Smartphone } from 'lucide-react'
 import type { AppState, Device, Transfer } from '../../shared/types'
 import { platformName, progressOf } from './format'
 
@@ -22,8 +22,9 @@ function statusOf(device: Device, transfers: Transfer[]): string {
     return `${active.direction === 'in' ? 'Receiving' : 'Sending'} ${Math.floor(progressOf(active) * 100)}%`
   }
   if (own.some((entry) => entry.status === 'waiting')) return 'Waiting for reply'
-  if (device.kind === 'phone') return device.online ? 'Phone' : 'Page closed'
-  return device.online ? platformName(device.platform) : 'Offline'
+  if (!device.online) return device.kind === 'phone' ? 'Page closed' : 'Offline'
+  const kind = device.kind === 'phone' ? 'Phone' : platformName(device.platform)
+  return device.via === 'tailscale' ? `${kind} on Tailscale` : kind
 }
 
 export function Sidebar(props: Props) {
@@ -62,7 +63,12 @@ export function Sidebar(props: Props) {
             onClick={() => onSelect(device.id)}
           >
             {device.kind === 'phone' ? <Smartphone size={16} aria-hidden /> : <Monitor size={16} aria-hidden />}
-            <span className="device-name">{device.name}</span>
+            <span className="device-name">
+              {device.name}
+              {state.settings.verified.some((entry) => entry.id === device.id) && (
+                <ShieldCheck size={13} aria-label="Verified" />
+              )}
+            </span>
             <span className="device-status">
               {dropTarget === device.id ? 'Drop to send' : statusOf(device, state.transfers)}
             </span>

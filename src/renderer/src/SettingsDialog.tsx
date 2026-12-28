@@ -62,6 +62,22 @@ export function SettingsDialog({ state, run, onClose }: { state: AppState; run: 
         />
       </label>
 
+      {(state.hasTailscale || !settings.tailscale) && (
+        <label className="setting">
+          <div>
+            <h3>Find computers on Tailscale</h3>
+            <p>Your own computers show up here, even away from home.</p>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={settings.tailscale}
+            onChange={(event) => run(() => window.shyrly.updateSettings({ tailscale: event.target.checked }))}
+          />
+        </label>
+      )}
+
       <div className="setting">
         <h3 id="theme-label">Theme</h3>
         <div className="segments" role="radiogroup" aria-labelledby="theme-label">
@@ -87,6 +103,20 @@ export function SettingsDialog({ state, run, onClose }: { state: AppState; run: 
               <span>{phone.name}</span>
               <button className="text-button" onClick={() => run(() => window.shyrly.forgetPhone(phone.id))}>
                 Disconnect
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {settings.verified.length > 0 && (
+        <div className="setting-list">
+          <h3>Verified computers</h3>
+          {settings.verified.map((device) => (
+            <div key={device.id} className="setting-row">
+              <span>{device.name}</span>
+              <button className="text-button" onClick={() => run(() => window.shyrly.unverify(device.id))}>
+                Remove
               </button>
             </div>
           ))}

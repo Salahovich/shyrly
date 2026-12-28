@@ -110,7 +110,7 @@ function renderTransfer(transfer) {
 }
 
 function render() {
-  $('status').textContent = problem ?? 'Connected'
+  $('status').textContent = problem ?? (view?.encrypted ? 'Connected, encrypted' : 'Connected, not encrypted')
   $('status').dataset.problem = problem ? 'yes' : ''
   if (!view) return
   document.title = `${view.computer} - Shyrly`

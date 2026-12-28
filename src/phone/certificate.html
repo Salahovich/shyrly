@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Install certificate - Shyrly</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <article class="guide">
+      <h1>Encrypt this connection</h1>
+      <p>Install your computer's certificate so this phone can recognize it and encrypt what you share.</p>
+      <a class="primary" href="/shyrly.crt" download="shyrly.crt">Download certificate</a>
+
+      <section data-for="ios">
+        <h2>On iPhone and iPad</h2>
+        <ol>
+          <li>Open this page in Safari, tap Download certificate, then Allow.</li>
+          <li>Open Settings and tap Profile Downloaded.</li>
+          <li>Tap More Details and compare the SHA-256 fingerprint with the one on your computer.</li>
+          <li>If they match, go back and tap Install.</li>
+          <li>Go to General, About, Certificate Trust Settings and turn the certificate on.</li>
+          <li>Scan the second code on your computer.</li>
+        </ol>
+      </section>
+
+      <section data-for="android">
+        <h2>On Android</h2>
+        <ol>
+          <li>Tap Download certificate.</li>
+          <li>Open Settings, search for "CA certificate" and choose to install one.</li>
+          <li>Android warns about any certificate you add yourself. Continue and pick shyrly.crt.</li>
+          <li>
+            In Settings, search for "User certificates", open the Shyrly one and compare the SHA-256 fingerprint
+            with the one on your computer. If they differ, remove it.
+          </li>
+          <li>Scan the second code on your computer.</li>
+        </ol>
+      </section>
+
+      <p class="muted" id="scope"></p>
+      <p class="muted">You can remove the certificate in the same settings at any time.</p>
+    </article>
+    <script src="/certificate.js" type="module"></script>
+  </body>
+</html>

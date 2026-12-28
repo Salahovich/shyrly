@@ -1,7 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { X509Certificate } from 'node:crypto'
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import { PhoneCertificates } from '../src/core/certificates'
 import { ShareNode } from '../src/core/node'
 import { parseRange } from '../src/core/phones'
 import { allowScript, allowsIncoming } from '../src/main/firewall'
@@ -17,6 +20,8 @@ const options = () => ({
   defaultSaveDir: join(root, 'saved'),
   port: 0,
   phonePort: 0,
+  encryptedPhonePort: 0,
+  readTailnet: async () => undefined,
   discovery: false,
 })
 
@@ -51,7 +56,7 @@ const source = (name: string, data: string | Buffer) => {
   return path
 }
 const openPairing = async () => {
-  const url = new URL((await node.openPairing())[0]!)
+  const url = new URL((await node.openPairing())[0]!.url)
   base = `http://127.0.0.1:${url.port}`
   code = url.hash.slice(1)
 }
@@ -193,4 +198,65 @@ test('allowsIncoming reads Windows firewall rules', () => {
   expect(allowsIncoming([rule('Allow'), rule('Block', 'Profile=Public|')], app, 'Public')).toBe(false)
   expect(allowsIncoming([rule('Allow').replace('TRUE', 'FALSE')], app, 'Public')).toBe(false)
   expect(allowScript("C:\\It's\\a.exe")).toContain("'C:\\It''s\\a.exe'")
+})
+
+/** Like a browser that trusts only the installed authority. */
+const secureCall = (url: string, authority: string | undefined, path: string, key?: string, body?: unknown) =>
+  new Promise<{ status: number; body: any }>((resolve, reject) => {
+    const { hostname, port } = new URL(url)
+    const headers = key ? { authorization: `Bearer ${key}` } : {}
+    const options = { hostname, port, path, headers, method: body ? 'POST' : 'GET', ca: authority, agent: false as const }
+    request(options, async (res) => {
+      let text = ''
+      for await (const chunk of res) text += chunk
+      resolve({ status: res.statusCode!, body: JSON.parse(text) })
+    })
+      .on('error', reject)
+      .end(body && JSON.stringify(body))
+  })
+
+test('a phone with the certificate gets an encrypted connection and a new key', async () => {
+  const [link] = await node.openPairing()
+  const { url, certificateUrl, fingerprint } = link!.encrypted!
+  const plain = new URL(link!.url)
+  base = plain.origin
+  code = plain.hash.slice(1)
+  const oldKey = await pair()
+  const id = phones()[0]!.id
+  expect(phones()[0]!.encrypted).toBe(false)
+
+  const authority = new X509Certificate(
+    Buffer.from(await (await fetch(new URL('/shyrly.crt', certificateUrl))).arrayBuffer()),
+  )
+  expect(authority.fingerprint256).toBe(fingerprint)
+  expect(authority.ca).toBe(true)
+
+  const secret = new URL(url).hash.slice(1)
+  const hello = { code: secret, name: 'iPhone', platform: 'ios' }
+  expect((await call('POST', 'pair', undefined, hello)).status).toBe(403)
+  await expect(secureCall(url, undefined, '/api/pair', undefined, hello)).rejects.toThrow()
+  const { body } = await secureCall(url, authority.toString(), '/api/pair', undefined, hello)
+  expect(phones()).toMatchObject([{ id, encrypted: true }])
+  expect((await call('GET', 'state', oldKey)).status).toBe(401)
+  const state = await secureCall(url, authority.toString(), '/api/state?v=', body.key)
+  expect(state.body.view.encrypted).toBe(true)
+})
+
+test('certificates cover one network, are reused, and leave no authority key behind', async () => {
+  const dir = join(root, 'certificates')
+  const store = new PhoneCertificates(dir)
+  await store.ensure('192.168.7.20', 'Desk')
+  const first = store.authorityFor('192.168.7.99')!.fingerprint
+  await new PhoneCertificates(dir).ensure('192.168.7.55', 'Desk')
+  expect(new PhoneCertificates(dir).authorityFor('192.168.7.1')!.fingerprint).toBe(first)
+  expect(store.contextFor('192.168.8.1')).toBeUndefined()
+
+  const [entry] = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]!), 'utf8'))
+  const [authority, cert] = [entry.authority, entry.cert].map((pem) => new X509Certificate(pem))
+  expect(cert!.verify(authority!.publicKey)).toBe(true)
+  expect(cert!.ca).toBe(false)
+  expect([cert!.checkIP('192.168.7.200'), cert!.checkIP('192.168.8.1')]).toEqual(['192.168.7.200', undefined])
+  const { createPrivateKey } = await import('node:crypto')
+  const key = createPrivateKey(entry.key)
+  expect([cert!.checkPrivateKey(key), authority!.checkPrivateKey(key)]).toEqual([true, false])
 })

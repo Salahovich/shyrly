@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from 'vitest'
 import { Connection } from '../src/core/connection'
 import { loadIdentity } from '../src/core/identity'
 import { ShareNode } from '../src/core/node'
+import { commitTo } from '../src/core/verification'
 import type { Transfer } from '../src/shared/types'
 
 let root: string
@@ -19,6 +20,8 @@ const makeNode = (name: string, discoveryPort?: number) =>
     defaultSaveDir: join(root, name, 'saved'),
     port: 0,
     phonePort: 0,
+    encryptedPhonePort: 0,
+    readTailnet: async () => undefined,
     discovery: discoveryPort !== undefined,
     discoveryPort,
   })
@@ -180,4 +183,62 @@ test('hostile offers cannot escape the save folder or touch another transfer', a
   const written = everything.filter((path) => path.endsWith('evil.txt'))
   expect(written).toHaveLength(1)
   expect(written[0]).toContain(join('bob', 'saved'))
+})
+
+test('verifying shows one code on both computers and is remembered', async () => {
+  await alice.startVerification(bob.id)
+  const [seen, shown] = [alice, bob].map((node) => node.snapshot().verification!)
+  expect(seen!.code).toMatch(/^\d{6}$/)
+  expect(shown).toMatchObject({ code: seen!.code, peerName: 'alice' })
+  await expect(alice.startVerification(bob.id)).rejects.toThrow('already open')
+  alice.finishVerification(true)
+  bob.finishVerification(false)
+  expect(alice.snapshot().settings.verified).toEqual([{ id: bob.id, name: 'bob' }])
+  expect(bob.snapshot().settings.verified).toEqual([])
+
+  bob.updateSettings({ name: 'bob two' })
+  await alice.addAddress(`127.0.0.1:${bob.snapshot().self.port}`)
+  expect(alice.snapshot().settings.verified[0]!.name).toBe('bob two')
+})
+
+test('starting a check on both computers at once never shows two different codes', async () => {
+  await Promise.allSettled([alice.startVerification(bob.id), bob.startVerification(alice.id)])
+  const codes = [alice, bob].map((node) => node.snapshot().verification?.code)
+  expect(codes[0]).toBe(codes[1])
+})
+
+test('a nonce that was not committed to shows no code', async () => {
+  const mallory = await loadIdentity(join(root, 'mallory'))
+  const connection = new Connection(mallory, { host: '127.0.0.1', port: bob.snapshot().self.port })
+  await connection.json('POST', '/verify/start', { commitment: commitTo('a'.repeat(64)) })
+  const revealed = await connection.json('POST', '/verify/reveal', { nonce: 'b'.repeat(64) })
+  connection.close()
+  expect(revealed.status).toBe(400)
+  expect(bob.snapshot().verification).toBeUndefined()
+})
+
+test('finds own computers on a tailnet, unless one of them is hidden', async () => {
+  const search = async (visible: boolean) => {
+    const dave = makeNode('dave' + visible)
+    dave.updateSettings({ visible })
+    await dave.start()
+    const carol = new ShareNode({
+      dataDir: join(root, 'carol' + visible),
+      defaultName: 'carol',
+      defaultSaveDir: root,
+      port: 0,
+      discovery: false,
+      readTailnet: async () => ({
+        computers: [`127.0.0.1:${dave.snapshot().self.port}`],
+        names: new Map(),
+      }),
+    })
+    await carol.start()
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    const found = [carol, dave].map((node) => node.snapshot().devices.map(({ name }) => name))
+    await Promise.all([carol.stop(), dave.stop()])
+    return found
+  }
+  expect(await search(true)).toEqual([['davetrue'], ['carol']])
+  expect(await search(false)).toEqual([[], []])
 })

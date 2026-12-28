@@ -29,6 +29,9 @@ const channels = [
   'openPairing',
   'closePairing',
   'forgetPhone',
+  'startVerification',
+  'finishVerification',
+  'unverify',
   'isFirewallBlocking',
   'allowThroughFirewall',
 ] as const satisfies (keyof ShyrlyApi)[]

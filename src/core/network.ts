@@ -47,13 +47,11 @@ const VIRTUAL = /vethernet|virtual|vmware|vbox|docker|wsl|^br-|^virbr|^veth/i
 /** Networks a phone could be on, the most likely one first. */
 export async function phoneInterfaces(): Promise<Interface[]> {
   const routed = await routedAddress()
-  const rank = ({ name, address }: Interface): number =>
-    address === routed ? 0 : VIRTUAL.test(name) ? 2 : 1
-  return lanInterfaces().sort((a, b) => rank(a) - rank(b))
+  const all = lanInterfaces().sort((a, b) => Number(b.address === routed) - Number(a.address === routed))
+  // Networks of virtual machines only matter when there is nothing else.
+  const real = all.filter(({ name, address }) => address === routed || !VIRTUAL.test(name))
+  return real.length > 0 ? real : all
 }
-
-export const phoneAddresses = async (): Promise<string[]> =>
-  (await phoneInterfaces()).map(({ address }) => address)
 
 /** Splits "host", "host:port" or "[v6]:port". */
 export function parseAddress(input: string, defaultPort: number): { host: string; port: number } {

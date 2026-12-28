@@ -28,7 +28,7 @@ export class JsonFile<T extends object> {
     this.timer = undefined
     mkdirSync(dirname(this.path), { recursive: true })
     const temporary = `${this.path}.tmp`
-    writeFileSync(temporary, JSON.stringify(this.value, null, 2))
+    writeFileSync(temporary, JSON.stringify(this.value, null, 2), { mode: 0o600 })
     renameSync(temporary, this.path)
   }
 }

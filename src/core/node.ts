@@ -13,9 +13,11 @@ import type {
   AppState,
   Device,
   EditableSettings,
+  PhoneLink,
   Settings,
   Transfer,
   TransferItem,
+  Verification,
 } from '../shared/types'
 import { Connection, peerIdOf, readJson, WrongDeviceError } from './connection'
 import { type Announcement, LanDiscovery } from './discovery'
@@ -25,14 +27,20 @@ import { lanInterfaces, parseAddress } from './network'
 import { type PlannedFile, planSend, safeSegments, uniqueName } from './paths'
 import { isPhone, PhoneServer } from './phones'
 import { JsonFile } from './store'
+import { isTailscaleAddress, readTailnet, type Tailnet } from './tailscale'
+import { codeFor, commitTo, isNonce, newNonce } from './verification'
 
 export const DEFAULT_PORT = 53531
 export const DISCOVERY_PORT = 53530
 export const PHONE_PORT = 53532
+export const ENCRYPTED_PHONE_PORT = 53533
 
 const LAN_TTL_MS = 10_000
 const DIRECT_TTL_MS = 16_000
 const PROBE_MS = 5000
+const TAILNET_MS = 15_000
+const TAILNET_TTL_MS = 40_000
+const VERIFY_MS = 3 * 60_000
 const IDLE_TIMEOUT_MS = 45_000
 const MAX_HISTORY = 200
 const MAX_FILES = 100_000
@@ -48,6 +56,9 @@ export interface NodeOptions {
   port?: number
   discoveryPort?: number
   phonePort?: number
+  encryptedPhonePort?: number
+  /** Replaced in tests. */
+  readTailnet?: () => Promise<Tailnet | undefined>
   /** Turn off to only reach devices added by address. */
   discovery?: boolean
 }
@@ -61,6 +72,14 @@ interface Peer {
   name: string
   platform: string
   routes: Map<string, Reachable>
+}
+
+/** The other computer has started a check but not shown its half yet. */
+interface PendingVerification {
+  peerId: string
+  commitment: string
+  nonce: string
+  expiresAt: number
 }
 
 interface OfferBody {
@@ -91,6 +110,7 @@ export class UserError extends Error {}
 export class ShareNode extends EventEmitter<{
   change: []
   offer: [Transfer]
+  verify: [Verification]
   finished: [Transfer]
 }> {
   private identity!: Identity
@@ -103,6 +123,11 @@ export class ShareNode extends EventEmitter<{
   private readonly incoming = new Map<string, Incoming>()
   private readonly outgoing = new Map<string, AbortController>()
   private readonly speedMarks = new Map<string, number>()
+  private tailnet?: Tailnet
+  private readingTailnet = false
+  private verification?: Verification & { expiresAt: number }
+  private pendingVerification?: PendingVerification
+  private startingVerification = false
   private timers: NodeJS.Timeout[] = []
   private changeTimer?: NodeJS.Timeout
   private port = 0
@@ -114,7 +139,9 @@ export class ShareNode extends EventEmitter<{
       saveDir: options.defaultSaveDir,
       visible: true,
       theme: 'system',
+      tailscale: true,
       trusted: [],
+      verified: [],
       addresses: [],
     })
     this.history = new JsonFile<Transfer[]>(join(options.dataDir, 'history.json'), [])
@@ -123,8 +150,13 @@ export class ShareNode extends EventEmitter<{
       transfer.status = 'failed'
       transfer.error = 'Shyrly was closed before this finished.'
     }
-    this.phones = new PhoneServer(options.dataDir, options.phonePort ?? PHONE_PORT, {
+    const ports = {
+      plain: options.phonePort ?? PHONE_PORT,
+      encrypted: options.encryptedPhonePort ?? ENCRYPTED_PHONE_PORT,
+    }
+    this.phones = new PhoneServer(options.dataDir, ports, {
       computerName: () => this.settings.value.name,
+      nameAt: (address) => this.tailnet?.names.get(address),
       seen: ({ id, name, platform }, address, ttl) =>
         this.seePeer(id, { name, platform, port: 0 }, address, ttl),
       transfersWith: (id) => this.history.value.filter((transfer) => transfer.peerId === id),
@@ -171,7 +203,12 @@ export class ShareNode extends EventEmitter<{
       for (const address of this.settings.value.addresses) void this.probe(address).catch(() => {})
     }
     probe()
-    this.timers = [setInterval(() => this.tick(), 1000), setInterval(probe, PROBE_MS)]
+    void this.searchTailnet(true)
+    this.timers = [
+      setInterval(() => this.tick(), 1000),
+      setInterval(probe, PROBE_MS),
+      setInterval(() => void this.searchTailnet(false), TAILNET_MS),
+    ]
   }
 
   async stop(): Promise<void> {
@@ -191,13 +228,15 @@ export class ShareNode extends EventEmitter<{
   snapshot(): AppState {
     const devices = new Map<string, Device>()
     for (const { id, name } of this.phones.list()) {
-      devices.set(id, { id, name, kind: 'phone', platform: this.phones.platformOf(id), online: false })
+      const platform = this.phones.platformOf(id)
+      const encrypted = this.phones.isEncrypted(id)
+      devices.set(id, { id, name, kind: 'phone', platform, encrypted, online: false })
     }
     // Devices from the history stay listed while they are away.
     for (const { peerId, peerName } of this.history.value) {
       if (devices.get(peerId)?.kind === 'phone') continue
       const kind = isPhone(peerId) ? 'phone' : 'computer'
-      devices.set(peerId, { id: peerId, name: peerName, kind, platform: '', online: false })
+      devices.set(peerId, { id: peerId, name: peerName, kind, platform: '', encrypted: kind === 'computer', online: false })
     }
     for (const [id, peer] of this.peers) {
       const [address] = this.routesTo(id)[0] ?? []
@@ -208,7 +247,8 @@ export class ShareNode extends EventEmitter<{
         kind: isPhone(id) ? 'phone' : 'computer',
         platform: peer.platform,
         online: address !== undefined,
-        ...(address && { address }),
+        encrypted: !isPhone(id) || this.phones.isEncrypted(id),
+        ...(address && { address, via: isTailscaleAddress(address) ? 'tailscale' : 'local' }),
       })
     }
     return {
@@ -223,6 +263,8 @@ export class ShareNode extends EventEmitter<{
         (a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
       ),
       phones: this.phones.list(),
+      hasTailscale: this.tailnet !== undefined,
+      ...(this.verification && { verification: this.verification }),
       transfers: this.history.value,
     }
   }
@@ -244,6 +286,8 @@ export class ShareNode extends EventEmitter<{
     if (patch.saveDir !== undefined) settings.saveDir = patch.saveDir
     if (patch.visible !== undefined) settings.visible = patch.visible
     if (patch.theme !== undefined) settings.theme = patch.theme
+    if (patch.tailscale !== undefined) settings.tailscale = patch.tailscale
+    if (patch.tailscale || patch.visible) void this.searchTailnet(false)
     if (wasVisible && !settings.visible) void this.discovery?.sayBye()
     else this.discovery?.announce(false)
     this.settings.save()
@@ -287,7 +331,99 @@ export class ShareNode extends EventEmitter<{
     this.changed()
   }
 
-  openPairing(): Promise<string[]> {
+  // Verification
+
+  /** Shows a code here and on the other computer. It only matches without anyone in between. */
+  async startVerification(peerId: string): Promise<void> {
+    if (this.isVerifying()) throw new UserError('Finish the check that is already open first.')
+    this.startingVerification = true
+    let connection: Connection | undefined
+    try {
+      connection = await this.connectTo(peerId)
+      const nonce = newNonce()
+      const options = { timeout: 8000 }
+      const started = await connection.json<{ nonce?: string }>(
+        'POST',
+        '/verify/start',
+        { commitment: commitTo(nonce) },
+        options,
+      )
+      if (started.status === 409) throw new UserError(`${this.nameOf(peerId)} is already checking a code.`)
+      if (started.status !== 200 || !isNonce(started.body?.nonce)) {
+        throw new UserError(`${this.nameOf(peerId)} needs a newer version of Shyrly for this.`)
+      }
+      const revealed = await connection.json('POST', '/verify/reveal', { nonce }, options)
+      if (revealed.status !== 200) throw new UserError('The check was interrupted. Try again.')
+      this.showCode(peerId, codeFor({ id: this.id, nonce }, { id: peerId, nonce: started.body.nonce }))
+    } catch (error) {
+      throw error instanceof UserError ? error : new UserError('The check was interrupted. Try again.')
+    } finally {
+      this.startingVerification = false
+      connection?.close()
+    }
+  }
+
+  /** One check at a time, or the two screens could show codes of different checks. */
+  private isVerifying(): boolean {
+    const { verification, startingVerification, pendingVerification: pending } = this
+    return Boolean(verification || startingVerification || (pending && pending.expiresAt > Date.now()))
+  }
+
+  finishVerification(matches: boolean): void {
+    const { verification } = this
+    this.verification = undefined
+    if (verification && matches) {
+      const { peerId: id } = verification
+      const others = this.settings.value.verified.filter((device) => device.id !== id)
+      this.settings.value.verified = [...others, { id, name: this.nameOf(id) }]
+      this.settings.save()
+    }
+    this.changed()
+  }
+
+  unverify(deviceId: string): void {
+    const settings = this.settings.value
+    settings.verified = settings.verified.filter((device) => device.id !== deviceId)
+    this.settings.save()
+    this.changed()
+  }
+
+  private showCode(peerId: string, code: string): void {
+    this.verification = { peerId, peerName: this.nameOf(peerId), code, expiresAt: Date.now() + VERIFY_MS }
+    this.changed()
+  }
+
+  private async handleVerify(
+    peerId: string,
+    step: string | undefined,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    const body = ((await readJson(req, 4096)) ?? {}) as { commitment?: unknown; nonce?: unknown }
+    const pending = this.pendingVerification
+    if (step === 'start') {
+      if (this.isVerifying()) return reply(res, 409, {})
+      if (!isNonce(body.commitment)) return reply(res, 400, {})
+      const nonce = newNonce()
+      this.pendingVerification = {
+        peerId,
+        commitment: body.commitment,
+        nonce,
+        expiresAt: Date.now() + 10_000,
+      }
+      return reply(res, 200, { nonce })
+    }
+    if (step !== 'reveal' || pending?.peerId !== peerId) return reply(res, 400, {})
+    this.pendingVerification = undefined
+    if (!isNonce(body.nonce) || commitTo(body.nonce) !== pending.commitment) return reply(res, 400, {})
+    this.showCode(peerId, codeFor({ id: peerId, nonce: body.nonce }, { id: this.id, nonce: pending.nonce }))
+    this.emit('verify', this.verification!)
+    reply(res, 200, {})
+  }
+
+  // Phones
+
+  openPairing(): Promise<PhoneLink[]> {
     return this.phones.openPairing()
   }
 
@@ -473,9 +609,13 @@ export class ShareNode extends EventEmitter<{
     const [, area, id, action] = (req.url ?? '').split('/')
     const route = `${req.method} ${area}`
     if (route === 'POST hello') {
-      this.seeCaller(peerId, await readJson(req, 4096), req)
+      const hello = (await readJson(req, 4096)) as { searching?: boolean } | undefined
+      // Someone who typed the address may knock, but a search does not find a hidden device.
+      if (hello?.searching && !this.settings.value.visible) return reply(res, 404, {})
+      this.seeCaller(peerId, hello, req)
       return reply(res, 200, this.describeSelf())
     }
+    if (route === 'POST verify') return this.handleVerify(peerId, id, req, res)
     if (route === 'POST offer') return this.handleOffer(peerId, req, res)
 
     const incoming = this.incoming.get(id ?? '')
@@ -691,11 +831,42 @@ export class ShareNode extends EventEmitter<{
     routes.set(address, { port: info.port, expiresAt })
     this.peers.set(id, { name, platform, routes })
     if (!wasOnline || known?.name !== name) this.changed()
+    const verified = this.settings.value.verified.find((device) => device.id === id)
+    if (verified && verified.name !== name) {
+      verified.name = name
+      this.settings.save()
+    }
   }
 
   private routesTo(id: string): [string, Reachable][] {
     const now = Date.now()
-    return [...(this.peers.get(id)?.routes ?? [])].filter(([, route]) => route.expiresAt > now)
+    return (
+      [...(this.peers.get(id)?.routes ?? [])]
+        .filter(([, route]) => route.expiresAt > now)
+        // At home the direct way is faster than the one through Tailscale.
+        .sort(([a], [b]) => Number(isTailscaleAddress(a)) - Number(isTailscaleAddress(b)))
+    )
+  }
+
+  private async searchTailnet(first: boolean): Promise<void> {
+    const { tailscale, visible } = this.settings.value
+    // The first look also tells the settings whether there is a Tailscale to offer.
+    if (this.readingTailnet || (!tailscale && !first)) return
+    this.readingTailnet = true
+    const before = this.tailnet !== undefined
+    try {
+      this.tailnet = await (this.options.readTailnet ?? readTailnet)()
+    } catch {
+      this.tailnet = undefined
+    } finally {
+      this.readingTailnet = false
+    }
+    if (before !== (this.tailnet !== undefined)) this.changed()
+    // Searching tells the others who is asking, which a hidden device must not do.
+    if (!tailscale || !visible) return
+    for (const address of this.tailnet?.computers ?? []) {
+      void this.probe(address, { searching: true, ttl: TAILNET_TTL_MS }).catch(() => {})
+    }
   }
 
   private async connectTo(peerId: string): Promise<Connection> {
@@ -727,16 +898,18 @@ export class ShareNode extends EventEmitter<{
     }
   }
 
-  private async probe(address: string): Promise<string> {
+  private async probe(
+    address: string,
+    { searching = false, ttl = DIRECT_TTL_MS } = {},
+  ): Promise<string> {
     const target = parseAddress(address, DEFAULT_PORT)
     const connection = new Connection(this.identity, target, 4000)
     try {
-      const { body } = await connection.json<Announcement>('POST', '/hello', this.describeSelf(), {
-        timeout: 5000,
-      })
+      const hello = { ...this.describeSelf(), searching }
+      const { body } = await connection.json<Announcement>('POST', '/hello', hello, { timeout: 5000 })
       const peerId = connection.peerId!
       if (typeof body?.name !== 'string') throw new Error('Not a Shyrly device')
-      this.seePeer(peerId, { ...body, port: target.port }, target.host, DIRECT_TTL_MS)
+      this.seePeer(peerId, { ...body, port: target.port }, target.host, ttl)
       return peerId
     } finally {
       connection.close()
@@ -794,6 +967,7 @@ export class ShareNode extends EventEmitter<{
 
   private tick(): void {
     const now = Date.now()
+    if (this.verification && this.verification.expiresAt < now) this.finishVerification(false)
     for (const [id, peer] of this.peers) {
       const before = peer.routes.size
       for (const [address, route] of peer.routes) {

@@ -122,8 +122,8 @@ const handlers: Handlers = {
     })
     if (filePaths[0]) node.updateSettings({ saveDir: filePaths[0] })
   },
-  updateSettings: async ({ name, saveDir, visible, theme }) => {
-    node.updateSettings({ name, saveDir, visible, theme })
+  updateSettings: async ({ name, saveDir, visible, theme, tailscale }) => {
+    node.updateSettings({ name, saveDir, visible, theme, tailscale })
     if (theme) nativeTheme.themeSource = theme
   },
   untrust: async (id) => node.untrust(id),
@@ -131,6 +131,9 @@ const handlers: Handlers = {
   removeAddress: async (address) => node.removeAddress(address),
   openPairing: () => node.openPairing(),
   closePairing: () => node.closePairing(),
+  startVerification: (id) => node.startVerification(id),
+  finishVerification: async (matches) => node.finishVerification(matches),
+  unverify: async (id) => node.unverify(id),
   forgetPhone: (id) => node.forgetPhone(id),
   isFirewallBlocking: async () => isBlockedByFirewall((await phoneInterfaces())[0]?.name),
   allowThroughFirewall: async () => {
@@ -175,6 +178,10 @@ async function main(): Promise<void> {
   node.on('offer', (transfer) => {
     if (!window?.isFocused()) window?.flashFrame(true)
     notify(`${transfer.peerName} wants to send you files`, describe(transfer))
+  })
+  node.on('verify', ({ peerName }) => {
+    if (!window?.isFocused()) window?.flashFrame(true)
+    notify(`${peerName} wants to verify this computer`, 'Compare the code on both screens.')
   })
   node.on('finished', (transfer) => {
     if (transfer.status === 'done') {

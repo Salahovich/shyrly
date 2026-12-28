@@ -1,3 +1,4 @@
+import { LockOpen, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppState, PickedPath } from '../../shared/types'
 import { AddDeviceDialog } from './AddDeviceDialog'
@@ -8,6 +9,7 @@ import { Offers } from './Offers'
 import { SettingsDialog } from './SettingsDialog'
 import { ALL, Sidebar } from './Sidebar'
 import { Timeline } from './Timeline'
+import { VerifyDialog } from './VerifyDialog'
 
 export type Run = (action: () => Promise<unknown>) => Promise<boolean>
 
@@ -50,6 +52,7 @@ export function App() {
   // Clearing the history can remove the device that is open.
   const device = state?.devices.find((entry) => entry.id === selected)
   const target = device ? device.id : ALL
+  const verified = state?.settings.verified.some((entry) => entry.id === device?.id)
   const online = state?.devices.filter((entry) => entry.online) ?? []
   const recipients = device ? (device.online ? [device] : []) : online
 
@@ -139,6 +142,24 @@ export function App() {
         <header className="titlebar">
           <h1>{device?.name ?? 'All devices'}</h1>
           {device && !device.online && <span className="titlebar-note">Offline</span>}
+          {verified && (
+            <span className="titlebar-note titlebar-verified">
+              <ShieldCheck size={15} aria-hidden /> Verified
+            </span>
+          )}
+          {device?.online && !device.encrypted && (
+            <span className="titlebar-note">
+              <LockOpen size={14} aria-hidden /> Not encrypted
+            </span>
+          )}
+          {device?.online && device.kind === 'computer' && !verified && (
+            <button
+              className="text-button titlebar-action"
+              onClick={() => run(() => window.shyrly.startVerification(device.id))}
+            >
+              Verify
+            </button>
+          )}
         </header>
         <Timeline
           key={target}
@@ -172,6 +193,9 @@ export function App() {
           />
         </div>
       </main>
+      {state.verification && (
+        <VerifyDialog key={state.verification.code} verification={state.verification} run={run} />
+      )}
       {open === 'settings' && <SettingsDialog state={state} run={run} onClose={() => setOpen(undefined)} />}
       {open === 'phone' && (
         <ConnectPhoneDialog state={state} firewall={firewall} onClose={() => setOpen(undefined)} />

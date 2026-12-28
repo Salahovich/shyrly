@@ -8,6 +8,10 @@ export interface Device {
   platform: string
   online: boolean
   address?: string
+  /** How this device is reached right now. */
+  via?: 'local' | 'tailscale'
+  /** Phones on plain Wi-Fi are the only connections without encryption. */
+  encrypted: boolean
 }
 
 export interface TransferItem {
@@ -52,6 +56,22 @@ export interface PairedPhone {
   name: string
 }
 
+/** One way for a phone to open the page. */
+export interface PhoneLink {
+  network: 'local' | 'tailscale'
+  address: string
+  url: string
+  /** Wi-Fi only: the encrypted page, for phones that installed the certificate. */
+  encrypted?: { url: string; certificateUrl: string; fingerprint: string }
+}
+
+/** Shown on both computers at the same time. */
+export interface Verification {
+  peerId: string
+  peerName: string
+  code: string
+}
+
 export interface TrustedDevice {
   id: string
   name: string
@@ -62,18 +82,25 @@ export interface Settings {
   saveDir: string
   visible: boolean
   theme: ThemeChoice
+  /** Look for the user's own computers on their tailnet. */
+  tailscale: boolean
+  /** Devices whose files are accepted without asking. */
   trusted: TrustedDevice[]
+  /** Devices whose code was compared on both screens. */
+  verified: TrustedDevice[]
   /** Devices added by hand, as host or host:port. */
   addresses: string[]
 }
 
-export type EditableSettings = Pick<Settings, 'name' | 'saveDir' | 'visible' | 'theme'>
+export type EditableSettings = Pick<Settings, 'name' | 'saveDir' | 'visible' | 'theme' | 'tailscale'>
 
 export interface AppState {
   self: { id: string; platform: string; addresses: string[]; port: number }
   settings: Settings
   devices: Device[]
   phones: PairedPhone[]
+  hasTailscale: boolean
+  verification?: Verification
   /** Newest last. */
   transfers: Transfer[]
 }
@@ -107,8 +134,12 @@ export interface ShyrlyApi {
   addAddress(address: string): Promise<void>
   removeAddress(address: string): Promise<void>
   /** Lets phones connect until closePairing(). Returns links, the most likely one first. */
-  openPairing(): Promise<string[]>
+  openPairing(): Promise<PhoneLink[]>
   closePairing(): Promise<void>
+  /** Shows the same code on both computers. */
+  startVerification(deviceId: string): Promise<void>
+  finishVerification(matches: boolean): Promise<void>
+  unverify(deviceId: string): Promise<void>
   forgetPhone(phoneId: string): Promise<void>
   isFirewallBlocking(): Promise<boolean>
   allowThroughFirewall(): Promise<void>

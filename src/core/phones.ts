@@ -1,20 +1,25 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { type Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { TLSSocket } from 'node:tls'
 import { ZipFile } from 'yazl'
 import script from '../phone/app.js?raw'
+import guide from '../phone/certificate.html?raw'
+import guideScript from '../phone/certificate.js?raw'
 import page from '../phone/index.html?raw'
 import style from '../phone/style.css?raw'
-import type { PairedPhone, Transfer, TransferItem } from '../shared/types'
+import type { PairedPhone, PhoneLink, Transfer, TransferItem } from '../shared/types'
+import { PhoneCertificates } from './certificates'
 import { readJson } from './connection'
 import { reply } from './http'
-import { phoneAddresses } from './network'
+import { phoneInterfaces } from './network'
 import type { PlannedFile } from './paths'
 import { JsonFile } from './store'
+import { isTailscaleAddress, tailscaleAddress } from './tailscale'
 
 const POLL_MS = 20_000
 const SEEN_TTL_MS = 30_000
@@ -29,11 +34,15 @@ const FILES: Record<string, [type: string, body: string]> = {
   '/': ['text/html; charset=utf-8', page],
   '/app.js': ['text/javascript; charset=utf-8', script],
   '/style.css': ['text/css; charset=utf-8', style],
+  '/certificate': ['text/html; charset=utf-8', guide],
+  '/certificate.js': ['text/javascript; charset=utf-8', guideScript],
 }
 
 interface Phone extends PairedPhone {
   platform: string
   keyHash: string
+  /** Whether it last connected with encryption. */
+  encrypted?: boolean
 }
 
 interface Download {
@@ -53,6 +62,8 @@ interface Outgoing {
 /** What phones need from the rest of the app. */
 export interface PhoneHost {
   computerName(): string
+  /** The name a phone has on the tailnet, if it is known. */
+  nameAt(address: string): string | undefined
   /** Marks a phone as online for the given time. */
   seen(phone: PairedPhone & { platform: string }, address: string, ttl: number): void
   transfersWith(phoneId: string): Transfer[]
@@ -70,8 +81,9 @@ export const isPhone = (deviceId: string): boolean => deviceId.startsWith('phone
  * Serves a small web page to phones, which cannot run Shyrly itself. A phone
  * gets in by scanning a code from the screen and keeps its own key afterwards.
  *
- * This is plain HTTP: browsers reject the self-signed certificates that a
- * computer on a home network could offer.
+ * There are two doors. Plain HTTP works at once on any phone, and is encrypted
+ * underneath when it runs through Tailscale. HTTPS is for phones that installed
+ * the certificate from PhoneCertificates.
  */
 export class PhoneServer {
   private readonly phones: JsonFile<Phone[]>
@@ -79,22 +91,32 @@ export class PhoneServer {
   private readonly waiting = new Set<() => void>()
   /** Open polls per phone. */
   private readonly polls = new Map<string, number>()
+  private readonly certificates: PhoneCertificates
+  private readonly lastAddress = new Map<string, string>()
+  private readonly sockets = new Set<Socket>()
   private server?: Server
-  private code?: string
+  private secureServer?: NetServer
+  /** The encrypted code is never accepted in the clear, where others could read it. */
+  private codes?: { plain: string; encrypted: string }
   private wrongCodes = 0
   private queue: Promise<void> = Promise.resolve()
   private stopped = false
 
   constructor(
     dataDir: string,
-    private readonly port: number,
+    private readonly ports: { plain: number; encrypted: number },
     private readonly host: PhoneHost,
   ) {
     this.phones = new JsonFile<Phone[]>(join(dataDir, 'phones.json'), [])
+    this.certificates = new PhoneCertificates(dataDir)
   }
 
   list(): PairedPhone[] {
     return this.phones.value.map(({ id, name }) => ({ id, name }))
+  }
+
+  isEncrypted(phoneId: string): boolean {
+    return this.phones.value.find((phone) => phone.id === phoneId)?.encrypted ?? false
   }
 
   platformOf(phoneId: string): string {
@@ -107,24 +129,46 @@ export class PhoneServer {
 
   async stop(): Promise<void> {
     this.stopped = true
-    this.code = undefined
+    this.codes = undefined
     await this.sync()
     this.phones.flush()
   }
 
   /** Lets phones join until closePairing(). Returns the links that open the page. */
-  async openPairing(): Promise<string[]> {
-    const code = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('')
-    this.code = code
+  async openPairing(): Promise<PhoneLink[]> {
+    const codes = { plain: newCode(), encrypted: newCode() }
+    this.codes = codes
     this.wrongCodes = 0
     await this.sync()
-    const port = (this.server?.address() as AddressInfo | null)?.port
-    if (!port) return []
-    return (await phoneAddresses()).map((address) => `http://${address}:${port}/#${code}`)
+    const portOf = (server?: Server | NetServer) => (server?.address() as AddressInfo | null)?.port
+    const plain = portOf(this.server)
+    const encrypted = portOf(this.secureServer)
+    if (!plain || !encrypted) return []
+
+    const links: PhoneLink[] = []
+    for (const { address } of await phoneInterfaces()) {
+      await this.certificates.ensure(address, this.host.computerName())
+      links.push({
+        network: 'local',
+        address,
+        url: `http://${address}:${plain}/#${codes.plain}`,
+        encrypted: {
+          url: `https://${address}:${encrypted}/#${codes.encrypted}`,
+          certificateUrl: `http://${address}:${plain}/certificate`,
+          fingerprint: this.certificates.authorityFor(address)!.fingerprint,
+        },
+      })
+    }
+    const tailnet = tailscaleAddress()
+    if (tailnet) {
+      const url = `http://${tailnet}:${plain}/#${codes.encrypted}`
+      links.push({ network: 'tailscale', address: tailnet, url })
+    }
+    return links
   }
 
   closePairing(): Promise<void> {
-    this.code = undefined
+    this.codes = undefined
     return this.sync()
   }
 
@@ -165,19 +209,20 @@ export class PhoneServer {
     this.queue = this.queue
       .catch(() => {})
       .then(async () => {
-        const wanted = !this.stopped && (this.code !== undefined || this.phones.value.length > 0)
-        if (wanted && !this.server) await this.listen(this.port)
+        const wanted = !this.stopped && (this.codes !== undefined || this.phones.value.length > 0)
+        if (wanted && !this.server) await this.listen()
         if (!wanted && this.server) {
-          const { server } = this
-          this.server = undefined
-          server.closeAllConnections()
-          await new Promise<void>((resolve) => server.close(() => resolve()))
+          const servers = [this.server, this.secureServer!]
+          this.server.closeAllConnections()
+          this.sockets.forEach((socket) => socket.destroy())
+          this.server = this.secureServer = undefined
+          await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))))
         }
       })
     return this.queue
   }
 
-  private async listen(port: number): Promise<void> {
+  private async listen(): Promise<void> {
     // Uploads may take longer than the default limit of five minutes.
     const server = createServer({ requestTimeout: 0, keepAliveTimeout: 30_000 }, (req, res) => {
       this.handle(req, res).catch((error) => {
@@ -186,17 +231,27 @@ export class PhoneServer {
         else res.destroy()
       })
     })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(port, () => resolve())
-      })
-    } catch (error) {
-      if (port !== 0 && (error as NodeJS.ErrnoException).code === 'EADDRINUSE') return this.listen(0)
-      throw error
-    }
-    server.on('error', (error) => console.warn('Phone server error', error))
+    const secureServer = createNetServer((socket) => this.encrypt(socket, server))
+    await listenOn(server, this.ports.plain)
+    await listenOn(secureServer, this.ports.encrypted)
     this.server = server
+    this.secureServer = secureServer
+  }
+
+  /** Picks the certificate of the network a phone came in on, then hands over to HTTP. */
+  private encrypt(socket: Socket, server: Server): void {
+    this.sockets.add(socket)
+    socket.once('close', () => this.sockets.delete(socket))
+    const secureContext = this.certificates.contextFor(plainAddress(socket.localAddress))
+    if (!secureContext) return void socket.destroy()
+    const secured = new TLSSocket(socket, { isServer: true, secureContext, ALPNProtocols: ['http/1.1'] })
+    const giveUp = setTimeout(() => socket.destroy(), 10_000)
+    secured.on('error', () => socket.destroy())
+    secured.once('close', () => clearTimeout(giveUp))
+    secured.once('secure', () => {
+      clearTimeout(giveUp)
+      server.emit('connection', secured)
+    })
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -209,6 +264,20 @@ export class PhoneServer {
     if (file && req.method === 'GET') {
       res.setHeader('content-security-policy', "default-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'")
       res.writeHead(200, { 'content-type': file[0] }).end(file[1])
+      return
+    }
+    if (pathname === '/shyrly.crt' || pathname === '/certificate.json') {
+      const authority = this.certificates.authorityFor(plainAddress(req.socket.localAddress))
+      if (!authority) return reply(res, 404, { error: 'There is no certificate for this network.' })
+      const { der, network, expiresAt } = authority
+      if (pathname === '/certificate.json') return reply(res, 200, { network, expiresAt })
+      res
+        .writeHead(200, {
+          'content-type': 'application/x-x509-ca-cert',
+          'content-disposition': attachment('shyrly.crt'),
+          'content-length': der.length,
+        })
+        .end(der)
       return
     }
     const [, area, action, id, index] = pathname.split('/')
@@ -255,26 +324,39 @@ export class PhoneServer {
 
   private async pair(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = ((await readJson(req, 4096)) ?? {}) as Record<string, unknown>
-    if (!this.code || this.wrongCodes >= MAX_WRONG_CODES) {
+    if (!this.codes || this.wrongCodes >= MAX_WRONG_CODES) {
       return reply(res, 403, { error: 'This code has expired. Open Connect phone on the computer again.' })
     }
-    if (typeof body.code !== 'string' || hash(body.code.toUpperCase()) !== hash(this.code)) {
+    const encrypted = isEncrypted(req)
+    const given = typeof body.code === 'string' ? hash(body.code.toUpperCase()) : ''
+    if (given !== hash(this.codes.plain) && !(encrypted && given === hash(this.codes.encrypted))) {
       this.wrongCodes++
       return reply(res, 403, { error: 'That code is not right. Scan the one on the computer again.' })
     }
     let phone = this.authorize(req)
     const key = phone ? undefined : randomBytes(32).toString('hex')
+    const platform = String(body.platform).slice(0, 16)
+    const address = plainAddress(req.socket.remoteAddress)
+    if (!phone && encrypted) {
+      // The same phone moving from plain Wi-Fi to encryption. Its old key was sent in the clear, so it ends here.
+      phone = this.phones.value.find(
+        (entry) =>
+          !entry.encrypted && entry.platform === platform && this.lastAddress.get(entry.id) === address,
+      )
+      if (phone) phone.keyHash = hash(key!)
+    }
     if (!phone) {
       const id = `phone-${randomUUID()}`
       phone = {
         id,
-        name: this.freeName(cleanPhoneName(body.name) || 'Phone', id),
-        platform: String(body.platform).slice(0, 16),
+        name: this.freeName(cleanPhoneName(this.host.nameAt(address) ?? body.name) || 'Phone', id),
+        platform,
         keyHash: hash(key!),
       }
       this.phones.value.push(phone)
-      this.phones.save()
     }
+    phone.encrypted = encrypted
+    this.phones.save()
     this.markSeen(phone, req, SEEN_TTL_MS)
     this.host.changed()
     reply(res, 200, { key })
@@ -288,7 +370,9 @@ export class PhoneServer {
   }
 
   private markSeen(phone: Phone, req: IncomingMessage, ttl: number): void {
-    this.host.seen(phone, req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? '', ttl)
+    const address = plainAddress(req.socket.remoteAddress)
+    this.lastAddress.set(phone.id, address)
+    this.host.seen(phone, address, ttl)
   }
 
   /** Holds the request until the phone's view changes, so the page stays live. */
@@ -350,7 +434,8 @@ export class PhoneServer {
           }),
         }
       })
-    return JSON.stringify({ computer: this.host.computerName(), name: phone.name, transfers })
+    const { name, encrypted = false } = phone
+    return JSON.stringify({ computer: this.host.computerName(), name, encrypted, transfers })
   }
 
   /** The random ticket in the address stands in for the key, which links cannot carry. */
@@ -424,6 +509,29 @@ export class PhoneServer {
     else if (sending.open.size === 0) transfer.status = 'waiting'
     this.host.changed()
   }
+}
+
+/** IPv4 clients show up as "::ffff:192.168.1.5" on a socket that also takes IPv6. */
+const plainAddress = (address: string | undefined): string => address?.replace(/^::ffff:/, '') ?? ''
+
+const isEncrypted = ({ socket }: IncomingMessage): boolean =>
+  socket instanceof TLSSocket || isTailscaleAddress(plainAddress(socket.remoteAddress))
+
+const newCode = (): string =>
+  Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('')
+
+/** Falls back to any free port when the usual one is taken. */
+async function listenOn(server: NetServer, port: number): Promise<void> {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, () => resolve())
+    })
+  } catch (error) {
+    if (port !== 0 && (error as NodeJS.ErrnoException).code === 'EADDRINUSE') return listenOn(server, 0)
+    throw error
+  }
+  server.on('error', (error) => console.warn('Phone server error', error))
 }
 
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex')
