@@ -2,6 +2,8 @@
 
 Share files between the computers on your local network. Drop files on a device, the other side accepts, done. Phones join through their browser. No account and no server.
 
+**[Download for Windows](https://salahovich.github.io/shyrly/)**
+
 ## Use
 
 Open Shyrly on two or more computers on the same network. They find each other.
@@ -42,6 +44,15 @@ npm run dist   # installer for the current system, in dist/
 ```
 
 To run a second copy on the same computer, start it with its own data folder: set `SHYRLY_DATA_DIR` to any empty directory.
+
+### Release
+
+1. Raise the version in `package.json`, and commit.
+2. Tag it with the release notes as the message: `git tag -a v0.6.0`, then `git push origin v0.6.0`.
+
+GitHub then builds the installer and publishes it. The button on the download page always points to the latest release.
+
+The page itself is in `docs`. To publish a change to it: `git subtree push --prefix docs origin gh-pages`.
 
 ## How it works
 

@@ -1,0 +1,119 @@
+@font-face { font-family: 'DM Sans'; src: url(dm-sans.woff2) format('woff2'); font-weight: 100 1000; font-display: swap; }
+
+:root {
+  --rose: #ffc4d8;
+  --blue: #2453e0;
+  --paper: #faf9fa;
+  --ink: #16181d;
+  --soft: #585c66;
+  --gap: 10px;
+  --inner: clamp(20px, 5vw, 72px);
+  --edge: max(var(--inner), calc((100vw - 1296px) / 2));
+}
+
+* { box-sizing: border-box; margin: 0; }
+html { color-scheme: light; -webkit-text-size-adjust: 100%; }
+body { background: var(--paper); color: var(--ink); font: 400 1.0625rem/1.55 'DM Sans', system-ui, sans-serif; font-optical-sizing: auto; overflow-x: hidden; }
+img, video { display: block; max-width: 100%; height: auto; }
+a { color: inherit; text-underline-offset: 0.2em; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+h2 { font-size: clamp(1.9rem, 4vw, 3.1rem); font-weight: 640; line-height: 1.06; letter-spacing: -0.02em; text-wrap: balance; }
+h3 { font-size: 1.2rem; font-weight: 640; letter-spacing: -0.015em; }
+
+/* The S from close by: two halves and the gap between them */
+.hero { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); min-height: min(100svh, 860px); }
+.side { display: flex; flex-direction: column; align-items: flex-start; padding: 28px var(--inner) clamp(28px, 5vw, 64px); }
+.here { padding-left: var(--edge); background: var(--rose); position: relative; z-index: 1; }
+.there { padding-right: var(--edge); background: var(--blue); color: #fff; }
+.logo { height: 38px; width: auto; }
+.source { align-self: flex-end; line-height: 38px; }
+.big { margin-top: clamp(36px, 7vh, 84px); font-size: clamp(3.2rem, 7.4vw, 6.9rem); font-weight: 640; line-height: 0.98; letter-spacing: -0.03em; word-spacing: 0.05em; }
+.there .big { min-height: 1.96em; }
+.lead { margin-top: 20px; max-width: 27em; font-size: 1.1875rem; line-height: 1.45; }
+
+.file, .slot { width: 268px; height: 104px; margin-top: auto; border-radius: 18px; }
+.file { display: flex; align-items: center; gap: 16px; padding: 16px; background: #fff; color: var(--ink); text-decoration: none; box-shadow: 0 1px 2px rgb(94 20 48 / .16), 0 14px 34px -8px rgb(94 20 48 / .3); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.file img { border-radius: 16px; }
+.file strong, .file small { display: block; }
+.file strong { font-weight: 600; letter-spacing: -0.01em; }
+.file small { font-size: 0.9375rem; color: var(--soft); }
+.file.held { cursor: grabbing; }
+.file.moving { transition: transform .55s cubic-bezier(.3, 1.25, .4, 1); }
+.slot { display: grid; place-items: center; border: 2px solid rgb(255 255 255 / .45); color: rgb(255 255 255 / .9); }
+.slot.over { border-color: #fff; background: rgb(255 255 255 / .16); }
+
+.button { margin: 28px 0 0; padding: 15px 26px; border-radius: 14px; background: #fff; color: #1b43bd; font-size: 1.125rem; font-weight: 640; letter-spacing: -0.01em; text-decoration: none; }
+.button:hover { background: #e7edff; }
+.anyway { margin-top: 14px; }
+.there > .slot { margin-top: auto; }
+
+.film { padding: clamp(64px, 10vw, 128px) var(--edge); }
+.film video { width: 100%; margin-top: 32px; aspect-ratio: 16 / 9; border-radius: 20px; background: var(--rose); }
+
+/* The two halves again, one turned around to make the other */
+.ess { display: grid; gap: var(--gap); padding: 0 var(--edge); }
+.upper, .lower { display: grid; align-items: center; min-height: 460px; overflow: hidden; }
+.upper { grid-template-columns: 1fr 1fr; background: var(--rose); border-radius: 230px 0 0 230px; margin-right: 8%; }
+.lower { grid-template-columns: 1.25fr 1fr; background: var(--blue); color: #fff; border-radius: 0 230px 230px 0; margin-left: 8%; }
+.words p { margin-top: 16px; max-width: 26em; }
+.upper .words { padding: 48px 0 48px 27%; }
+.lower .words { padding: 48px 24% 48px 0; }
+.phone { width: 280px; justify-self: center; align-self: start; margin-top: 56px; margin-bottom: -400px; }
+.ask { width: calc(100% - 96px); margin: 0 48px; border-radius: 14px; box-shadow: 0 18px 44px -10px rgb(6 16 60 / .55); }
+
+.safe, .setup { padding: clamp(72px, 11vw, 144px) var(--edge) 0; }
+.safe > p { margin-top: 16px; max-width: 34em; }
+table { width: 100%; margin-top: 36px; border-collapse: collapse; text-align: left; }
+th, td { padding: 18px 24px 18px 0; vertical-align: baseline; border-top: 1px solid #dcdae0; }
+th { width: 27%; font-weight: 640; }
+td:nth-child(2) { width: 17%; white-space: nowrap; }
+td b { font-weight: 640; color: #1b43bd; }
+td b.no { color: #a81c50; }
+
+ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; margin-top: 36px; padding: 0; list-style: none; counter-reset: step; }
+ol li { counter-increment: step; }
+ol h3::before { content: counter(step) '. '; }
+ol p { margin-top: 10px; color: #3b3e47; }
+ol b { font-weight: 640; color: var(--ink); }
+
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; margin-top: clamp(72px, 11vw, 144px); padding: 0 var(--edge) 48px; }
+footer nav { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-left: auto; }
+
+@media (max-width: 1080px) {
+  .upper, .lower { border-radius: 0; margin: 0; min-height: 0; grid-template-columns: 1fr 1fr; }
+  .upper { border-radius: 120px 0 0 0; }
+  .lower { border-radius: 0 0 120px 0; }
+  .upper .words { padding: 72px 0 72px 48px; }
+  .lower .words { padding: 72px 48px 72px 0; }
+  .phone { width: 230px; }
+  .ask { margin: 0 32px; width: calc(100% - 64px); }
+}
+
+@media (max-width: 760px) {
+  .hero { grid-template-columns: 1fr; min-height: 0; }
+  .side { padding-bottom: 32px; }
+  .there .big { min-height: 0; }
+  .big { margin-top: 36px; font-size: clamp(3.2rem, 17vw, 5rem); }
+  .there { padding-top: 32px; }
+  .there .slot { order: -1; margin: 0; }
+  .there .source { order: 5; align-self: flex-start; margin-top: 14px; }
+  .file { margin-top: 36px; }
+  .upper, .lower { grid-template-columns: 1fr; }
+  .upper .words { padding: 64px 28px 0; }
+  .lower .words { padding: 0 28px 64px; }
+  .phone { margin: 36px auto -230px; }
+  .lower .ask { width: calc(100% - 40px); margin: 40px 20px 36px; }
+  table, tbody, tr, th, td { display: block; width: auto !important; }
+  tr { padding: 18px 0; border-top: 1px solid #dcdae0; }
+  th, td { padding: 0; border: 0; }
+  ol { grid-template-columns: 1fr; gap: 32px; }
+  footer nav { margin-left: 0; }
+}
+
+@media (max-width: 640px) {
+  .film video { aspect-ratio: 9 / 16; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file.moving { transition: none; }
+}

@@ -54,7 +54,7 @@
       "target": "nsis"
     },
     "nsis": {
-      "artifactName": "Shyrly-Setup-${version}.${ext}"
+      "artifactName": "Shyrly-Setup.${ext}"
     },
     "mac": {
       "target": "dmg",

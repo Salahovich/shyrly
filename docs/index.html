@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shyrly: send files between your devices</title>
+<meta name="description" content="Drop a file on a device, they say yes, it's there. Shyrly sends files between the computers and phones on your network. No account, no cloud.">
+<meta property="og:title" content="Shyrly: send files between your devices">
+<meta property="og:description" content="Drop a file on a device, they say yes, it's there. No account, no cloud.">
+<meta property="og:image" content="https://salahovich.github.io/shyrly/share.png">
+<meta property="og:url" content="https://salahovich.github.io/shyrly/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffc4d8">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero" id="hero">
+  <div class="side here">
+    <img class="logo" src="logo.svg" alt="Shyrly" width="142" height="38">
+    <h1 class="big">It’s here.</h1>
+    <p class="lead">Shyrly sends files between the computers and phones on your network. Drop a file on a device, they say yes, done.</p>
+    <a class="file" id="file" draggable="false" href="https://github.com/Salahovich/shyrly/releases/latest/download/Shyrly-Setup.exe">
+      <img src="icon.svg" alt="" width="72" height="72" draggable="false">
+      <span><strong>Shyrly-Setup.exe</strong><small>118 MB</small></span>
+    </a>
+  </div>
+  <div class="side there">
+    <a class="source" href="https://github.com/Salahovich/shyrly">Source on GitHub</a>
+    <p class="big" id="there">You need it&nbsp;there.</p>
+    <p class="lead" id="note" aria-live="polite">Drag the installer over the gap, or press the button.</p>
+    <a class="button" id="get" href="https://github.com/Salahovich/shyrly/releases/latest/download/Shyrly-Setup.exe">Download for Windows</a>
+    <a class="anyway" id="anyway" hidden href="https://github.com/Salahovich/shyrly/releases/latest/download/Shyrly-Setup.exe">Download the installer here</a>
+    <div class="slot" id="slot" aria-hidden="true">Drop it here</div>
+  </div>
+</header>
+
+<main>
+  <section class="film">
+    <h2>Half a minute, start to finish</h2>
+    <video id="film" controls playsinline preload="none" poster="film.jpg" width="1600" height="900" aria-label="Film: a video is dropped on a laptop, accepted and received. A phone scans a code and saves a file. An agent asks before it sends a report.">
+      <source src="film-tall.mp4" type="video/mp4" media="(max-width: 640px)">
+      <source src="film.mp4" type="video/mp4">
+    </video>
+  </section>
+
+  <section class="ess">
+    <div class="upper">
+      <div class="words">
+        <h2>Phones just scan</h2>
+        <p>Point the camera at the code on your screen. A page opens in the phone’s browser, and files go both ways. There is no app to install.</p>
+      </div>
+      <img class="phone" src="phone.webp" width="800" height="1568" loading="lazy" alt="A phone showing Photos.zip from Studio PC, with a Save button">
+    </div>
+    <div class="lower">
+      <img class="ask" src="ask.webp" width="1320" height="304" loading="lazy" alt="Shyrly asking: Claude Code wants to send 1 file, 2.4 MB, to My phone. Decline or allow sending.">
+      <div class="words">
+        <h2>Agents ask first</h2>
+        <p>Tell Claude Code or Codex to “send the report to my phone”. Shyrly shows you exactly which files would leave, and waits for your answer.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="safe">
+    <h2>What is encrypted, and what isn’t</h2>
+    <p>Files go straight from one device to the other. There is no account and no server in between.</p>
+    <table>
+      <tr><th scope="row">Computer to computer</th><td><b>Encrypted</b></td><td>Always. You can also compare a six-digit code to be sure it’s the right computer.</td></tr>
+      <tr><th scope="row">Phone on Wi-Fi</th><td><b class="no">Not encrypted</b></td><td>Needs no setup. Use it on a network you trust.</td></tr>
+      <tr><th scope="row">Phone on encrypted Wi-Fi</th><td><b>Encrypted</b></td><td>Install Shyrly’s certificate on the phone once.</td></tr>
+      <tr><th scope="row">Phone on Tailscale</th><td><b>Encrypted</b></td><td>Needs the Tailscale app. Also works away from home.</td></tr>
+    </table>
+  </section>
+
+  <section class="setup">
+    <h2>Set it up</h2>
+    <ol>
+      <li><h3>Run the installer</h3><p>The installer isn’t signed yet, so Windows may say it protected your PC. If you downloaded it from this page, choose <b>More info</b>, then <b>Run anyway</b>. The <a href="https://github.com/Salahovich/shyrly/releases/latest">release page</a> lists its SHA-256 checksum if you want to compare it first.</p></li>
+      <li><h3>Open it on a second computer</h3><p>On the same network, they find each other. For a phone, choose <b>Connect phone</b> instead.</p></li>
+      <li><h3>Nothing in the list?</h3><p>Windows Firewall often blocks Shyrly without telling you. Press <b>Fix firewall</b> in the app, or add the other computer by its IP address with <b>+</b>.</p></li>
+    </ol>
+  </section>
+</main>
+
+<footer>
+  <img src="logo.svg" alt="Shyrly" width="142" height="38">
+  <p>From one device to the next.</p>
+  <nav aria-label="Project">
+    <a href="https://github.com/Salahovich/shyrly">Source on GitHub</a>
+    <a href="https://github.com/Salahovich/shyrly/issues">Report a problem</a>
+  </nav>
+</footer>
+
+<script src="page.js"></script>
+</body>
+</html>
