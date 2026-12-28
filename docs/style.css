@@ -117,3 +117,15 @@ footer nav { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-left: auto; }
 @media (prefers-reduced-motion: reduce) {
   .file.moving { transition: none; }
 }
+
+/* The code signing policy */
+.text header { padding: 28px var(--edge); background: var(--rose); border-bottom: var(--gap) solid var(--blue); }
+.text header a { display: inline-block; }
+.text main { padding: clamp(48px, 7vw, 88px) var(--edge) 0; }
+.text main > * { max-width: 42rem; }
+.text h1 { font-size: clamp(2.4rem, 5.4vw, 4.2rem); font-weight: 640; line-height: 1.02; letter-spacing: -0.03em; }
+.text h2 { margin-top: 52px; font-size: 1.6rem; line-height: 1.2; }
+.text main > p, .text ul { margin-top: 16px; }
+.text ul { display: grid; gap: 10px; padding-left: 1.2em; }
+.text b, .text strong { font-weight: 640; }
+code { font: 0.92em Consolas, ui-monospace, monospace; overflow-wrap: anywhere; }

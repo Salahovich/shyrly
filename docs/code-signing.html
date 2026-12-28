@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code signing policy and privacy: Shyrly</title>
+<meta name="description" content="Who builds, approves and signs Shyrly, and what it sends over your network.">
+<meta name="theme-color" content="#ffc4d8">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="text">
+
+<header>
+  <a href="./"><img class="logo" src="logo.svg" alt="Shyrly, back to the download page" width="142" height="38"></a>
+</header>
+
+<main>
+  <h1>Code signing policy</h1>
+  <p><strong>Shyrly’s releases are not signed yet.</strong> Until they are, Windows shows no publisher for the installer. Shyrly plans to apply to SignPath Foundation. Once it is accepted, this will apply to every signed release:</p>
+  <p>Free code signing provided by <a href="https://signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
+
+  <h2>Who does what</h2>
+  <ul>
+    <li>Committers and reviewers: <a href="https://github.com/Salahovich">Salahovich</a></li>
+    <li>Approvers: <a href="https://github.com/Salahovich">Salahovich</a></li>
+  </ul>
+  <p>Changes proposed by anyone else are reviewed before they are merged. Every signing request is approved by hand.</p>
+
+  <h2>What is signed</h2>
+  <p>Only the program, <code>Shyrly.exe</code>, and its installer, <code>Shyrly-Setup.exe</code>. Both are built <a href="https://github.com/Salahovich/shyrly/actions/workflows/release.yml">by GitHub</a> from the public source code of a tagged version. The parts Shyrly takes from other open-source projects, such as Electron, are included as those projects publish them. The uninstaller is made while the installer is being packed, and is not signed.</p>
+
+  <h2 id="privacy">Privacy policy</h2>
+  <p>Shyrly has no server and no account. It collects no usage data, and nothing goes to its developer. It does use your network in these ways:</p>
+  <ul>
+    <li><b>Being found.</b> Every three seconds, Shyrly tells the local network its device name, its operating system, a device ID and a port number. Everyone on that network can receive this. Turn off <b>Visible to others</b> in Settings to stop it.</li>
+    <li><b>Tailscale.</b> If Tailscale is installed, Shyrly asks your own online computers there whether they run Shyrly too. You can turn this off in Settings. Tailscale has its own <a href="https://tailscale.com/privacy-policy">privacy policy</a>.</li>
+    <li><b>Files.</b> Files, with their names and sizes, go only to devices you choose. An agent can ask to send files if you turn on agent access. Shyrly asks you first, unless you chose to always allow that device.</li>
+    <li><b>Phones.</b> Transfers to a phone on plain Wi-Fi are not encrypted. <a href="./#encrypted">See which ones are</a>.</li>
+  </ul>
+  <p>This website uses no cookies or tracking. GitHub hosts it, and the downloads, under its own <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a>.</p>
+
+  <h2>Changes to your computer</h2>
+  <ul>
+    <li><b>Fix firewall</b> adds a Windows Firewall rule named Shyrly, for the local network only. Windows asks you to approve it.</li>
+    <li><b>Start with Windows</b> adds Shyrly to your startup apps while it is turned on.</li>
+  </ul>
+
+  <h2>Uninstall</h2>
+  <p>Open <b>Settings, Apps</b> in Windows, find Shyrly and choose <b>Uninstall</b>. Files you received stay where they are. Two more things stay behind, and you can delete them yourself: the settings in <code>%APPDATA%\Shyrly</code>, and the firewall rule named Shyrly.</p>
+
+  <h2>Report a problem</h2>
+  <p>If you think a release is not what it should be, <a href="https://github.com/Salahovich/shyrly/issues">open an issue</a>. For files signed by SignPath Foundation you can also write to <a href="mailto:support@signpath.io">support@signpath.io</a>.</p>
+</main>
+
+<footer>
+  <a href="./">Download Shyrly</a>
+  <nav aria-label="Project"><a href="https://github.com/Salahovich/shyrly">Source on GitHub</a></nav>
+</footer>
+</body>
+</html>

@@ -1,27 +1,44 @@
 # Pushing a tag such as v0.5.0 builds the Windows installer and publishes it as a release.
 # The message of the tag becomes the release notes.
+#
+# Started by hand, it only builds: nothing is published, and SignPath uses its test certificate.
+#
+# Signing is off until the repository has the variable SIGNPATH_ORGANIZATION_ID and the secret
+# SIGNPATH_API_TOKEN. See .signpath/README.md.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
+  actions: read
+
+env:
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+  SIGNING_POLICY: ${{ github.event_name == 'push' && 'release-signing' || 'test-signing' }}
 
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Signing waits for a person to approve it, twice
+    timeout-minutes: 340
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
       # The checkout leaves out the message of the tag
-      - run: git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
+      - if: github.event_name == 'push'
+        run: git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
+      - name: Read the version
+        id: app
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: The tag is the version in package.json
-        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+        if: github.event_name == 'push'
+        run: test "$GITHUB_REF_NAME" = "v${{ steps.app.outputs.version }}"
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -29,8 +46,71 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run dist -- --publish never
+      - run: npm run build
+      - run: npx electron-builder --dir --publish never
+
+      # The app is signed before it is packed, because SignPath cannot look inside the installer
+      - name: Upload the app for signing
+        if: env.SIGN == 'true'
+        id: app-file
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-app
+          path: dist/win-unpacked/Shyrly.exe
+          if-no-files-found: error
+      - name: Sign the app
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: shyrly
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app-file.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.app.outputs.version) }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: dist/win-unpacked
+
+      - run: npx electron-builder --prepackaged dist/win-unpacked --publish never
+
+      - name: Upload the installer
+        id: installer-file
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-installer
+          path: dist/Shyrly-Setup.exe
+          if-no-files-found: error
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: shyrly
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.installer-file.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.app.outputs.version) }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: dist
+
+      - name: Check the signatures
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          foreach ($file in 'dist/win-unpacked/Shyrly.exe', 'dist/Shyrly-Setup.exe') {
+            $signature = Get-AuthenticodeSignature $file
+            "$file is $($signature.Status), signed by $($signature.SignerCertificate.Subject)"
+            if (-not $signature.SignerCertificate) { throw "$file is not signed" }
+            # Windows does not trust the test certificate
+            if ($env:SIGNING_POLICY -eq 'release-signing' -and $signature.Status -ne 'Valid') { throw "The signature of $file is not valid" }
+          }
+
       - name: Publish
+        if: github.event_name == 'push'
         run: gh release create "$GITHUB_REF_NAME" dist/Shyrly-Setup.exe --verify-tag --title "Shyrly ${GITHUB_REF_NAME#v}" --notes-from-tag
         env:
           GH_TOKEN: ${{ github.token }}
