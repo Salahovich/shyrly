@@ -5,6 +5,7 @@
   "private": true,
   "description": "Drag-and-drop file sharing between devices on your local network",
   "author": "Muhammad Salah",
+  "license": "MIT",
   "main": "./out/main/index.js",
   "type": "module",
   "scripts": {

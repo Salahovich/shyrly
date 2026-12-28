@@ -94,3 +94,7 @@ Multicast does not cross a tailnet, so every 15 seconds `src/core/tailscale.ts` 
 - **Access:** every request needs the key. Requests from websites are refused by their `Origin` and `Host` headers.
 - **Approval:** the list of files is fixed before the user is asked, and exactly that list is sent. Network paths are refused before they are opened, because opening one gives the user's Windows login to that server.
 - **Limits:** this protects against an agent that was tricked into using these tools. It cannot stop a program that already runs with the user's rights, which could read the key or send files by itself. The check for secrets goes by file name, so a renamed file gets past it.
+
+## License
+
+[MIT](LICENSE)
