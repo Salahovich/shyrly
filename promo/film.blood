@@ -1,0 +1,438 @@
+/// Shyrly. Two halves of the logo are two devices, and a file goes from one to the other.
+/// 62 beats at 120 BPM = 31 s. Seen from very close, the gap in the S is a split screen.
+/// The 9:16 version (TALL) turns the view: pink above, blue below, upright again for the logo.
+/// Pictures come from promo/capture.cjs in the Shyrly repository (data.blood).
+namespace bloodshot.shyrly
+
+priv const PAPER: ui.Color = ui.Color.srgb(250u8, 249u8, 250u8, 1.0)
+priv const NIGHT: ui.Color = ui.Color.srgb(12u8, 13u8, 17u8, 1.0)
+priv const ROSE: ui.Color = ui.Color.srgb(255u8, 196u8, 216u8, 1.0)
+priv const PINK: ui.Color = ui.Color.srgb(255u8, 127u8, 168u8, 1.0)
+priv const BLUE: ui.Color = ui.Color.srgb(36u8, 83u8, 224u8, 1.0)
+
+/// Sixteenth notes: every cue in the film is a whole number of them.
+priv fn q(n: u64) -> u64 { bloodshot.BeatGrid.new(480.0).beat_ns(n) }
+priv fn go(t: u64, from: u64, len: u64, e: bloodshot.Ease) -> f32 { bloodshot.ease_at(e, bloodshot.ramp(t, q(from), q(len))) }
+/// A length for the wide film, or its counterpart in the tall one.
+priv fn wt(wide: f32, tall: f32) -> f32 { if TALL { tall } else { wide } }
+priv const W: f32 = if TALL { 540.0 } else { 960.0 }
+priv const H: f32 = if TALL { 960.0 } else { 540.0 }
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+// Cues, in sixteenths
+priv const GRAB: u64 = 20
+priv const LAND: u64 = 28
+priv const DOORS: u64 = 35
+priv const APP: u64 = 40
+priv const OVER: u64 = 52
+priv const DROPPED: u64 = 56
+priv const ASKED: u64 = 60
+priv const YES: u64 = 73
+priv const SENT_AT: u64 = 90
+priv const PHONE: u64 = 98
+priv const PAGE: u64 = 107
+priv const PING: u64 = 114
+priv const SAVE: u64 = 120
+priv const SAVED: u64 = 128
+priv const AGENT_AT: u64 = 136
+priv const TYPE_AT: u64 = 142
+priv const ASK_AT: u64 = 156
+priv const ALLOW: u64 = 170
+priv const CLOSE: u64 = 184
+priv const PULL: u64 = 202
+priv const LOGO: u64 = 213
+priv const END: u64 = 248
+
+/// Draws `s` around its centre.
+priv fn put(mut st: bloodshot.Stage, s: Sprite, cx: f32, cy: f32, scale: f32, alpha: f32) {
+    st.image(s.slot, ui.Rect.new(cx - s.w * scale * 0.5, cy - s.h * scale * 0.5, s.w * scale, s.h * scale), alpha)
+}
+
+/// Draws `s` from its top left corner.
+priv fn corner(mut st: bloodshot.Stage, s: Sprite, x: f32, y: f32, scale: f32, alpha: f32) {
+    st.image(s.slot, ui.Rect.new(x, y, s.w * scale, s.h * scale), alpha)
+}
+
+/// A line of type rises in at `from` and leaves upwards before `to`.
+priv fn say(mut st: bloodshot.Stage, s: Sprite, cx: f32, cy: f32, scale: f32, t: u64, from: u64, to: u64) {
+    if t < q(from) || t >= q(to) { return }
+    let a = bloodshot.ramp(t, q(from), bloodshot.ms(130)) * (1.0 - bloodshot.ramp(t, q(to) - bloodshot.ms(150), bloodshot.ms(150)))
+    let y = 30.0 * (1.0 - go(t, from, 4, bloodshot.Ease.snap())) - 20.0 * bloodshot.ease_at(bloodshot.Ease.exit(), bloodshot.ramp(t, q(to) - bloodshot.ms(150), bloodshot.ms(150)))
+    put(mut st, s, cx, cy + y, scale, a)
+}
+
+/// Arrives with a small overshoot: 0 before `from`, about 1 after.
+priv fn pop(t: u64, from: u64) -> f32 { bloodshot.ease_at(bloodshot.Ease.BackOut, bloodshot.ramp(t, q(from), bloodshot.ms(340))) }
+
+priv fn block(mut st: bloodshot.Stage, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let pts: [ui.canvas.Pt; 4] = [ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1)]
+    st.fill_polygon(pts, ink, 1.0)
+}
+
+/// A point of the mark, in mark units from its middle, seen from a camera turned by (c, s).
+priv fn spot(x: f32, y: f32, k: f32, c: f32, s: f32, px: f32, py: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x + (c * px - s * py) * k, y + (s * px + c * py) * k)
+}
+
+/// One half of the mark: a bar, a half disc and the step between them. `sign` -1 turns it upside down.
+priv fn half(mut st: bloodshot.Stage, x: f32, y: f32, k: f32, sign: f32, turn: f32, ink: ui.Color) {
+    let c = std.f32.cos(turn) * sign
+    let s = std.f32.sin(turn) * sign
+    let bar: [ui.canvas.Pt; 4] = [spot(x, y, k, c, s, -3.8, -22.0), spot(x, y, k, c, s, 18.0, -22.0), spot(x, y, k, c, s, 18.0, -8.5), spot(x, y, k, c, s, -3.8, -8.5)]
+    st.fill_polygon(bar, ink, 1.0)
+    let step: [ui.canvas.Pt; 4] = [spot(x, y, k, c, s, -3.8, -22.0), spot(x, y, k, c, s, -1.5, -22.0), spot(x, y, k, c, s, -1.5, 5.5), spot(x, y, k, c, s, -3.8, 5.5)]
+    st.fill_polygon(step, ink, 1.0)
+    let pts: [ui.canvas.Pt; 65] = [ui.canvas.Pt.new(0.0, 0.0); 65]
+    for i in 0..65 {
+        let a = 1.5707963 + 3.1415927 * i.to_f32() / 64.0
+        pts[i] = spot(x, y, k, c, s, -3.75 + 13.75 * std.f32.cos(a), -8.25 - 13.75 * std.f32.sin(a))
+    }
+    st.fill_polygon(pts, ink, 1.0)
+}
+
+/// The mark around (cx, cy), turned by `turn` (0 is upright, 1 a quarter clockwise). `gap` is half
+/// the space between the halves in mark units (1.5 at rest), `apart` moves each half away in points.
+priv fn mark(mut st: bloodshot.Stage, cx: f32, cy: f32, k: f32, gap: f32, apart: f32, turn: f32, top: ui.Color, bottom: ui.Color) {
+    let a = 1.5707963 * turn
+    let d = (1.5 - gap) * k - apart
+    let dx = d * std.f32.cos(a)
+    let dy = d * std.f32.sin(a)
+    half(mut st, cx + dx, cy + dy, k, 1.0, a, top)
+    half(mut st, cx - dx, cy - dy, k, -1.0, a, bottom)
+}
+
+priv const NEAR: f32 = 64.0
+priv const FAR: f32 = if TALL { 1.95 } else { 2.4 }
+priv const SLIT: f32 = 0.13
+
+@derive(Copy)
+pub struct Shot { pub x: f32, pub y: f32, pub scale: f32 }
+priv fn shot(a: Shot, b: Shot, u: f32) -> Shot { Shot { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u), scale: lerp(a.scale, b.scale, u) } }
+
+pub struct Film { pub going: [Sprite; 16], pub saving: [Sprite; 6] }
+
+priv const WIDE: Shot = if TALL { Shot { x: 22.0, y: 250.0, scale: 0.775 } } else { Shot { x: 84.0, y: 128.0, scale: 0.9 } }
+priv const LIST: Shot = if TALL { Shot { x: 40.0, y: 250.0, scale: 1.72 } } else { Shot { x: 210.0, y: 122.0, scale: 1.28 } }
+priv const FULL: Shot = if TALL { Shot { x: -238.0, y: 250.0, scale: 1.2 } } else { Shot { x: 22.0, y: 124.0, scale: 1.04 } }
+
+priv fn camera(t: u64) -> Shot {
+    let a = shot(WIDE, LIST, go(t, APP + 3, 8, bloodshot.Ease.whip()))
+    shot(a, FULL, go(t, DROPPED + 1, 7, bloodshot.Ease.whip()))
+}
+
+priv fn window_state(r: Film, t: u64) -> Sprite {
+    if t < q(OVER) { return APP_IDLE }
+    if t < q(DROPPED) { return APP_OVER }
+    if t < q(YES + 1) { return APP_WAIT }
+    if t < q(SENT_AT) {
+        let u = bloodshot.ramp(t, q(YES + 1), q(SENT_AT) - q(YES + 1))
+        return r.going[std.num.min<u64>(15, (u * 16.0).to_u64())]
+    }
+    APP_DONE
+}
+
+/// The pointer tip at (x, y), smaller while pressed.
+priv fn pointer(mut st: bloodshot.Stage, x: f32, y: f32, press: f32) {
+    let s = wt(0.92, 1.15) * (1.0 - 0.14 * press)
+    corner(mut st, CURSOR, x - 3.0 * s, y - 2.0 * s, s, 1.0)
+}
+priv fn press(t: u64, at: u64) -> f32 {
+    bloodshot.ramp(t, q(at) - bloodshot.ms(70), bloodshot.ms(70)) * (1.0 - bloodshot.ramp(t, q(at) + bloodshot.ms(60), bloodshot.ms(140)))
+}
+
+priv fn layer(mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) { st.layer_begin(v, bloodshot.gpu.LayerTransform {}) }
+
+/// 1. Here and there.
+priv fn split(mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let open = go(t, DOORS, 7, bloodshot.Ease.whip())
+    if open >= 1.0 { return }
+    let apart = 540.0 * open
+    // The way each half leaves: sideways, or up and down
+    let away_x = wt(apart, 0.0)
+    let away_y = wt(0.0, apart)
+    layer(mut st, v)
+    mark(mut st, W * 0.5, H * 0.5, NEAR, SLIT, apart, wt(0.0, 1.0), ROSE, BLUE)
+    let here = pop(t, 2)
+    put(mut st, HERE, wt(64.0 + HERE.w * 0.5, 270.0) - away_x, wt(104.0, 158.0) - away_y + 26.0 * (1.0 - go(t, 2, 4, bloodshot.Ease.snap())), wt(1.0, 1.3), bloodshot.ramp(t, q(2), bloodshot.ms(130)) * std.num.min<f32>(1.0, here + 0.01))
+    if t >= q(11) {
+        put(mut st, THERE, wt(548.0 + THERE.w * 0.5, 270.0) + away_x, wt(136.0, 794.0) + away_y + 26.0 * (1.0 - go(t, 11, 4, bloodshot.Ease.snap())), 1.0, bloodshot.ramp(t, q(11), bloodshot.ms(130)))
+    }
+    st.layer_end(v)
+
+    // The file, carried over the gap by the pointer
+    let u = go(t, GRAB + 1, LAND - GRAB - 1, bloodshot.Ease.whip())
+    let lift = std.f32.sin(3.1415927 * u)
+    let held = bloodshot.ramp(t, q(GRAB), bloodshot.ms(120)) * (1.0 - bloodshot.ramp(t, q(LAND), bloodshot.ms(160)))
+    let x = wt(lerp(236.0, 716.0, u), 270.0 + 34.0 * lift) + wt(lerp(0.0, 540.0, open), 0.0)
+    let y = wt(356.0 - 46.0 * lift, lerp(330.0, 592.0, u) + 540.0 * open)
+    let size = (1.0 + 0.05 * held) * lerp(0.86, 1.0, pop(t, 0))
+    st.layer_begin(v, bloodshot.gpu.LayerTransform { anchor_x: x, anchor_y: y, rotate_deg: 7.0 * lift * (1.0 - u) + 2.0 * held - 5.0 * lift * u })
+    put(mut st, FILE, x, y, size, 1.0)
+    st.layer_end(v)
+    if t >= q(GRAB - 7) && t < q(DOORS + 7) {
+        let come = go(t, GRAB - 7, 6, bloodshot.Ease.snap())
+        let leave = go(t, LAND + 2, 5, bloodshot.Ease.whip())
+        layer(mut st, v)
+        pointer(mut st, lerp(lerp(wt(420.0, 580.0), x + 46.0, come), wt(860.0 + apart, 430.0), leave), lerp(lerp(wt(600.0, 520.0), y + 26.0, come), wt(470.0, 700.0 + apart), leave), held)
+        st.layer_end(v)
+    }
+}
+
+/// 2. The app: drop, accept, arrive.
+priv fn sending(r: Film, mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    if t < q(DOORS) || t >= q(PHONE + 6) { return }
+    let c = camera(t)
+    let grow = lerp(0.93, 1.0, go(t, DOORS, 9, bloodshot.Ease.snap()))
+    layer(mut st, v)
+    let s = c.scale * grow
+    corner(mut st, window_state(r, t), c.x - 70.0 * s + (1.0 - grow) * 400.0, c.y - 70.0 * s + (1.0 - grow) * 300.0, s, 1.0)
+    st.layer_end(v)
+
+    layer(mut st, v)
+    say(mut st, DROP, W * 0.5, wt(62.0, 176.0), wt(1.0, 0.95), t, APP, ASKED + 1)
+    say(mut st, ACCEPT, W * 0.5, wt(62.0, 176.0), wt(1.0, 1.15), t, ASKED + 2, SENT_AT)
+    say(mut st, ARRIVES, W * 0.5, wt(62.0, 176.0), wt(1.0, 1.15), t, SENT_AT, PHONE + 6)
+
+    // The small copy of the file on its way to the list
+    if t >= q(APP + 2) && t < q(DROPPED + 2) {
+        let u = go(t, APP + 3, OVER - APP - 2, bloodshot.Ease.whip())
+        let row = (c.x + 128.0 * c.scale, c.y + 236.0 * c.scale)
+        let gone = go(t, DROPPED, 2, bloodshot.Ease.exit())
+        let x = lerp(W + 50.0, row.0, u)
+        let y = lerp(wt(420.0, 760.0), row.1, u) - 40.0 * std.f32.sin(3.1415927 * u)
+        put(mut st, FILE, x + wt(44.0, 54.0), y + wt(44.0, 54.0), wt(0.42, 0.54) * (1.0 - 0.75 * gone), 1.0 - gone)
+        pointer(mut st, x, y, 1.0 - bloodshot.ramp(t, q(DROPPED), bloodshot.ms(120)))
+    }
+
+    // The other computer asks its owner
+    if t >= q(ASKED) && t < q(YES + 5) {
+        let come = go(t, ASKED, 6, bloodshot.Ease.snap())
+        let leave = go(t, YES + 1, 4, bloodshot.Ease.exit())
+        let cx = wt(590.0, 270.0)
+        let z = wt(1.0, 1.24)
+        let cy = lerp(H + 160.0, wt(404.0, 600.0), come) + wt(330.0, 560.0) * leave
+        put(mut st, OFFER, cx, cy, z, 1.0)
+        if t >= q(ASKED + 3) {
+            let to = go(t, ASKED + 4, 7, bloodshot.Ease.whip())
+            pointer(mut st, lerp(wt(330.0, 90.0), cx + (ACCEPT_AT_X - OFFER.w * 0.5) * z, to), lerp(H + 60.0, cy + (ACCEPT_AT_Y - OFFER.h * 0.5) * z, to), press(t, YES))
+        }
+    }
+    st.layer_end(v)
+}
+
+/// 3. Phones.
+priv fn phones(r: Film, mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    if t < q(PHONE) || t >= q(AGENT_AT + 6) { return }
+    let wipe = go(t, PHONE, 6, bloodshot.Ease.whip())
+    layer(mut st, v)
+    block(mut st, W * (1.0 - wipe), 0.0, W, H, ROSE)
+    say(mut st, SCAN, wt(262.0, 270.0), wt(232.0, 190.0), wt(1.0, 1.12), t, PHONE + 4, 300)
+    say(mut st, SCAN2, wt(206.0, 270.0), wt(348.0, 312.0), wt(1.0, 1.1), t, PAGE, 300)
+    let away = go(t, PAGE, 3, bloodshot.Ease.exit())
+    if t >= q(PHONE + 3) && away < 1.0 {
+        put(mut st, QR, wt(700.0, 270.0), wt(270.0, 560.0) + 40.0 * (1.0 - go(t, PHONE + 3, 5, bloodshot.Ease.snap())), wt(1.12, 1.45) * lerp(0.8, 1.0, pop(t, PHONE + 3)) * (1.0 - 0.25 * away), bloodshot.ramp(t, q(PHONE + 3), bloodshot.ms(120)) * (1.0 - away))
+    }
+    if t >= q(PAGE) {
+        let state = if t < q(PING) { PHONE_EMPTY } else if t < q(SAVE) { PHONE_OFFER } else if t < q(SAVED) {
+            r.saving[std.num.min<u64>(5, (bloodshot.ramp(t, q(SAVE), q(SAVED) - q(SAVE)) * 6.0).to_u64())]
+        } else { PHONE_DONE }
+        // Rises for the scan, then comes closer to its card
+        let up = go(t, PAGE, 6, bloodshot.Ease.snap())
+        let close = go(t, PING - 2, 6, bloodshot.Ease.whip())
+        let s = lerp(wt(0.76, 1.02), wt(1.16, 1.32), close)
+        let x = lerp(wt(700.0, 270.0), wt(690.0, 270.0), close)
+        let top = lerp(lerp(H + 20.0, wt(-44.0, 296.0), up), wt(-36.0, 284.0), close)
+        corner(mut st, state, x - 240.0 * s, top, s, 1.0)
+        if t >= q(SAVE - 2) && t < q(SAVE + 3) {
+            let p = press(t, SAVE)
+            put(mut st, TAP, x + (342.0 - 240.0) * s, top + 192.0 * s, lerp(1.5, 0.95, p), p)
+        }
+    }
+    st.layer_end(v)
+}
+
+/// 4. Agents.
+priv fn agents(mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    if t < q(AGENT_AT) || t >= q(CLOSE + 6) { return }
+    let wipe = go(t, AGENT_AT, 6, bloodshot.Ease.whip())
+    layer(mut st, v)
+    block(mut st, 0.0, H * (1.0 - wipe), W, H, NIGHT)
+    say(mut st, AGENT, W * 0.5, wt(74.0, 190.0), 1.0, t, AGENT_AT + 4, ASK_AT)
+    say(mut st, FIRST, W * 0.5, wt(74.0, 190.0), wt(1.0, 1.08), t, ASK_AT + 1, 300)
+    let up = go(t, AGENT_AT + 3, 6, bloodshot.Ease.snap())
+    // Makes room for the question, and takes the middle again after the answer
+    let place = lerp(lerp(wt(290.0, 420.0), wt(206.0, 340.0), go(t, ASK_AT - 1, 6, bloodshot.Ease.whip())), wt(290.0, 420.0), go(t, ALLOW + 2, 6, bloodshot.Ease.whip()))
+    let cy = place + wt(380.0, 660.0) * (1.0 - up)
+    let z = wt(1.3, 1.22)
+    put(mut st, TERM, W * 0.5, cy, z, 1.0)
+    // The card is 56 points smaller than its picture on every side
+    let x = W * 0.5 + (43.0 + 56.0 - TERM.w * 0.5) * z
+    let y = cy + (12.0 - 51.0) * z
+    // 27 letters in uneven bursts, one cell wide each
+    let n: u64 = 0
+    for i in 0..27 {
+        if t >= q(TYPE_AT) + bloodshot.ms(52) * i + bloodshot.ms(11) * ((i * 7) % 5) { n = i + 1 }
+    }
+    let cell = (PROMPT.w - 12.0) / 27.0
+    let shown = (6.0 + cell * n.to_f32()) * z
+    st.image_clipped(PROMPT.slot, ui.Rect.new(x, y, PROMPT.w * z, PROMPT.h * z), ui.Rect.new(x, y, std.num.max<f32>(0.5, shown), PROMPT.h * z), if n > 0 { 1.0 } else { 0.0 }, false)
+    if t < q(ASK_AT) && t >= q(AGENT_AT + 6) && (t / q(2)) % 2 == 0 { block(mut st, x + shown + 1.0, y + 8.0 * z, x + shown + 11.0, y + 27.0 * z, ui.Color.srgb(245u8, 245u8, 245u8, 1.0)) }
+    if t >= q(ALLOW + 4) { corner(mut st, SENT, x, y + 36.0 * z, z, bloodshot.ramp(t, q(ALLOW + 4), bloodshot.ms(120))) }
+    if t >= q(ASK_AT) && t < q(ALLOW + 5) {
+        let come = go(t, ASK_AT, 6, bloodshot.Ease.snap())
+        let leave = go(t, ALLOW + 1, 4, bloodshot.Ease.exit())
+        let a = wt(1.2, 1.24)
+        let ay = lerp(H + 180.0, wt(400.0, 590.0), come) + wt(330.0, 560.0) * leave
+        put(mut st, ASK, W * 0.5, ay, a, 1.0)
+        if t >= q(ASK_AT + 4) {
+            let to = go(t, ASK_AT + 5, 7, bloodshot.Ease.whip())
+            pointer(mut st, lerp(wt(240.0, 90.0), W * 0.5 + (ALLOW_AT_X - ASK.w * 0.5) * a, to), lerp(H + 60.0, ay + (ALLOW_AT_Y - ASK.h * 0.5) * a, to), press(t, ALLOW))
+        }
+    }
+    st.layer_end(v)
+}
+
+/// 5 and 6. The halves close, and turn out to be the logo.
+priv fn ending(mut st: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    if t < q(CLOSE) { return }
+    let shut = go(t, CLOSE, 5, bloodshot.Ease.exit())
+    let pull = go(t, PULL, LOGO - PULL, bloodshot.Ease.whip())
+    let side = go(t, LOGO - 1, 8, bloodshot.Ease.whip())
+    let k = std.f32.exp(lerp(std.f32.ln(NEAR), std.f32.ln(FAR), pull))
+    // The mark starts at 14 and the name ends at 251, so the pair is centred on 132.5
+    let cx = W * 0.5 - 100.5 * FAR * side
+    let cy = H * 0.5 - wt(22.0, 40.0) * pull
+    // Behind everything: paper covers the scene once the halves meet
+    layer(mut st, v)
+    if shut >= 1.0 { block(mut st, 0.0, 0.0, W, H, PAPER) }
+    if side > 0.0 {
+        let s = FAR * 63.0 / 120.0
+        let edge = cx + 21.0 * FAR
+        // The name stays still and is uncovered: large letters that slide would flicker
+        let x = W * 0.5 - 118.5 * FAR
+        let y = cy - 26.0 * FAR
+        st.image_clipped(NAME.slot, ui.Rect.new(x, y, NAME.w * s, NAME.h * s), ui.Rect.new(edge, 0.0, W - edge, H), bloodshot.ramp(t, q(LOGO + 2), bloodshot.ms(200)), false)
+    }
+    st.layer_end(v)
+    layer(mut st, v)
+    let mix = bloodshot.ramp(t, q(PULL + 2), q(8))
+    mark(mut st, cx, cy, k, lerp(SLIT, 1.5, go(t, PULL + 1, LOGO - PULL, bloodshot.Ease.whip())), 560.0 * (1.0 - shut), wt(0.0, 1.0 - pull), bloodshot.mix_color(ROSE, PINK, mix), BLUE)
+    say(mut st, ACCOUNT, wt(236.0, 270.0), wt(270.0, 250.0), wt(1.0, 1.25), t, CLOSE + 5, PULL + 2)
+    say(mut st, CLOUD, wt(722.0, 270.0), wt(270.0, 700.0), wt(1.0, 1.4), t, CLOSE + 10, PULL + 2)
+    say(mut st, TAG, W * 0.5, wt(384.0, 562.0), 1.0, t, LOGO + 7, END + 8)
+    st.layer_end(v)
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let root = v.style(ui.Style { bg: .Some(PAPER) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // Windows, files and halves enter and leave across the edges on purpose
+            stage.bleed_begin(v)
+            sending(r, mut stage, v, t)
+            split(mut stage, v, t)
+            phones(r, mut stage, v, t)
+            agents(mut stage, v, t)
+            ending(mut stage, v, t)
+            stage.bleed_end(v)
+        }
+    }
+}
+
+priv fn soundtrack(total: u64) -> bloodshot.MixBounce {
+    let mix = bloodshot.MixGraph.new(total, 48000u32)
+    let sc = audio.Score.new(audio.Groove.straight(120.0), audio.Key.major(2u8), total)
+    let glass = audio.Rack.glass_fm_pluck()
+    let kit = audio.Rack.braun_kit()
+    let sub = audio.Rack.warm_analog_sub()
+    // Bars of 16 cues. Two notes for two devices, then the full pattern once the app opens.
+    sc.pluck(glass, 1u32, 2u32, "1.......5.......", "6.......5.......", 4)
+    for i in 0..3 {
+        let b = 3u32 + i.to_u32() * 4u32
+        let last: u32 = 12u32
+        sc.pluck(glass, std.num.min<u32>(b, last), std.num.min<u32>(b, last), "1..5..3.1..5..3.", "6..5..4.6..5..4.", 4)
+        if b + 1u32 <= last { sc.pluck(glass, b + 1u32, b + 1u32, "6..3..1.6..3..1.", "6..5..4.6..5..4.", 4) }
+        if b + 2u32 <= last { sc.pluck(glass, b + 2u32, b + 2u32, "4..1..6.4..1..6.", "6..5..4.6..5..4.", 4) }
+        if b + 3u32 <= last { sc.pluck(glass, b + 3u32, b + 3u32, "5..2..7.5..2..7.", "6..5..4.6..5..4.", 4) }
+    }
+    sc.pluck(glass, 14u32, 14u32, "......1..3..5...", "......7..6..6...", 4)
+    sc.drums(kit, .Kick, 3u32, 11u32, "x...x...x...x...", "8...6...8...6...")
+    sc.drums(kit, .Kick, 12u32, 12u32, "x.......x.......", "8.......6.......")
+    sc.drums(kit, .ClosedHat, 4u32, 11u32, "..x...x...x...x.", "..3...4...3...4.")
+    sc.bass(sub, 3u32, 3u32, "1.......1.....1.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 4u32, 4u32, "6.......6.....6.", "7.......5.....4.", 1, 40.0)
+    sc.bass(sub, 5u32, 5u32, "4.......4.....4.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 6u32, 6u32, "5.......5.....5.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 7u32, 7u32, "1.......1.....1.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 8u32, 8u32, "6.......6.....6.", "7.......5.....4.", 1, 40.0)
+    sc.bass(sub, 9u32, 9u32, "4.......4.....4.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 10u32, 10u32, "5.......5.....5.", "7.......5.....4.", 2, 40.0)
+    sc.bass(sub, 11u32, 12u32, "1.......1.....1.", "7.......5.....4.", 2, 40.0)
+    mix.add_music(sc.bounce_raw(audio.KitBank.empty()), 0, 0, total, -10.0)
+
+    // Left of the gap sounds left, right of it sounds right
+    mix.foley.mouse_click(q(GRAB), -0.4, 0.5)
+    mix.foley.wipe_zip(q(GRAB + 2), 420.0, 0.0, 0.18)
+    mix.foley.stamp_thunk(q(LAND), 0.4, 0.6)
+    mix.foley.wipe_zip(q(DOORS + 1), 380.0, 0.0, 0.3)
+    mix.foley.tab_switch(q(OVER), -0.2, 0.4)
+    mix.foley.stamp_thunk(q(DROPPED), -0.2, 0.45)
+    mix.foley.chime(q(ASKED + 1), 880.0, 420.0, 0.3, 0.3, 0.16)
+    mix.foley.mouse_click(q(YES), 0.35, 0.6)
+    mix.foley.chime(q(SENT_AT), 1174.66, 700.0, 0.35, 0.1, 0.2)
+    mix.foley.wipe_zip(q(PHONE), 300.0, 0.2, 0.32)
+    mix.foley.modal_pop(q(PHONE + 3), 0.4)
+    mix.foley.wipe_zip(q(PAGE), 260.0, 0.3, 0.2)
+    mix.foley.chime(q(PING), 880.0, 420.0, 0.3, 0.3, 0.16)
+    mix.foley.modal_pop(q(SAVE), 0.45)
+    mix.foley.chime(q(SAVED), 1174.66, 700.0, 0.35, 0.2, 0.2)
+    mix.foley.wipe_zip(q(AGENT_AT), 300.0, 0.0, 0.32)
+    for i in 0..27 {
+        mix.foley.key_tick(q(TYPE_AT) + bloodshot.ms(52) * i + bloodshot.ms(11) * ((i * 7) % 5), -0.2 + 0.015 * i.to_f32(), 0.4)
+    }
+    mix.foley.chime(q(ASK_AT + 1), 880.0, 420.0, 0.3, 0.0, 0.16)
+    mix.foley.mouse_click(q(ALLOW), 0.2, 0.6)
+    mix.foley.chime(q(ALLOW + 4), 1174.66, 700.0, 0.35, 0.0, 0.2)
+    mix.foley.stamp_thunk(q(CLOSE + 5), 0.0, 0.8)
+    mix.foley.wipe_zip(q(PULL + 3), 700.0, 0.0, 0.26)
+    mix.foley.stamp_thunk(q(LOGO), 0.0, 0.6)
+    mix.bounce_report()
+}
+
+pub fn film() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let total = q(END)
+    let path = if TALL { "target/shyrly_tall.wav" } else { "target/shyrly.wav" }
+    bloodshot.write_wav_i16(path, soundtrack(total).buffer)?
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Split")
+    seq.seek(q(DOORS))
+    let _ = seq.beat("App")
+    seq.seek(q(PHONE))
+    let _ = seq.beat("Phones")
+    seq.seek(q(AGENT_AT))
+    let _ = seq.beat("Agents")
+    seq.seek(q(CLOSE))
+    let _ = seq.beat("Halves")
+    seq.seek(q(PULL))
+    let _ = seq.beat("Logo")
+    seq.seek(total)
+    bloodshot.Scene<Film> {
+        title: "Shyrly", duration_ns: total, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(16u8), theme: ui.tokens.Theme.Light, ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Film {
+            going: [APP_GO00, APP_GO01, APP_GO02, APP_GO03, APP_GO04, APP_GO05, APP_GO06, APP_GO07, APP_GO08, APP_GO09, APP_GO10, APP_GO11, APP_GO12, APP_GO13, APP_GO14, APP_GO15]
+            saving: [PHONE_GO0, PHONE_GO1, PHONE_GO2, PHONE_GO3, PHONE_GO4, PHONE_GO5]
+        }
+        images: pictures()
+        audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(film()?) } catch {
+            e => { std.sys.Stdio.eprintln("Shyrly: ${e.detail}"); 1u8 }
+        }
+    }
+}
