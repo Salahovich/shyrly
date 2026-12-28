@@ -1,0 +1,139 @@
+import { useState } from 'react'
+import type { AppState, ThemeChoice } from '../../shared/types'
+import type { Run } from './App'
+import { Dialog } from './Dialog'
+
+const themes: [ThemeChoice, string][] = [
+  ['system', 'System'],
+  ['light', 'Light'],
+  ['dark', 'Dark'],
+]
+
+export function SettingsDialog({ state, run, onClose }: { state: AppState; run: Run; onClose: () => void }) {
+  const { settings } = state
+  const [name, setName] = useState(settings.name)
+  const saveName = (): void => {
+    if (name.trim() === '') setName(settings.name)
+    else if (name !== settings.name) void run(() => window.shyrly.updateSettings({ name }))
+  }
+  return (
+    <Dialog
+      title="Settings"
+      onClose={() => {
+        saveName()
+        onClose()
+      }}
+    >
+      <label className="field">
+        <span>Device name</span>
+        <input
+          value={name}
+          maxLength={48}
+          spellCheck={false}
+          onChange={(event) => setName(event.target.value)}
+          onBlur={saveName}
+          onKeyDown={(event) => event.key === 'Enter' && saveName()}
+        />
+      </label>
+
+      <div className="setting">
+        <div>
+          <h3>Save files to</h3>
+          <button className="path" title="Open folder" onClick={() => run(window.shyrly.openSaveDir)}>
+            {settings.saveDir}
+          </button>
+        </div>
+        <button className="button" onClick={() => run(window.shyrly.chooseSaveDir)}>
+          Change
+        </button>
+      </div>
+
+      <label className="setting">
+        <div>
+          <h3>Visible to others</h3>
+          <p>Computers on your network can find this one.</p>
+        </div>
+        <input
+          type="checkbox"
+          role="switch"
+          className="switch"
+          checked={settings.visible}
+          onChange={(event) => run(() => window.shyrly.updateSettings({ visible: event.target.checked }))}
+        />
+      </label>
+
+      <div className="setting">
+        <h3 id="theme-label">Theme</h3>
+        <div className="segments" role="radiogroup" aria-labelledby="theme-label">
+          {themes.map(([value, label]) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name="theme"
+                checked={settings.theme === value}
+                onChange={() => run(() => window.shyrly.updateSettings({ theme: value }))}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </div>
+
+      {state.phones.length > 0 && (
+        <div className="setting-list">
+          <h3>Phones</h3>
+          {state.phones.map((phone) => (
+            <div key={phone.id} className="setting-row">
+              <span>{phone.name}</span>
+              <button className="text-button" onClick={() => run(() => window.shyrly.forgetPhone(phone.id))}>
+                Disconnect
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {settings.trusted.length > 0 && (
+        <div className="setting-list">
+          <h3>Always accepted</h3>
+          {settings.trusted.map((device) => (
+            <div key={device.id} className="setting-row">
+              <span>{device.name}</span>
+              <button className="text-button" onClick={() => run(() => window.shyrly.untrust(device.id))}>
+                Ask again
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {settings.addresses.length > 0 && (
+        <div className="setting-list">
+          <h3>Added by address</h3>
+          {settings.addresses.map((address) => (
+            <div key={address} className="setting-row">
+              <span>{address}</span>
+              <button className="text-button" onClick={() => run(() => window.shyrly.removeAddress(address))}>
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="setting">
+        <div>
+          <h3>Transfer history</h3>
+          <p>Clearing it keeps the files.</p>
+        </div>
+        <button
+          className="button"
+          disabled={state.transfers.length === 0}
+          onClick={() => run(window.shyrly.clearHistory)}
+        >
+          Clear
+        </button>
+      </div>
+    </Dialog>
+  )
+}
