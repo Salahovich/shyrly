@@ -7,6 +7,7 @@ import { type Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { TLSSocket } from 'node:tls'
 import { ZipFile } from 'yazl'
+import icon from '../../assets/icon.svg?raw'
 import script from '../phone/app.js?raw'
 import guide from '../phone/certificate.html?raw'
 import guideScript from '../phone/certificate.js?raw'
@@ -34,6 +35,7 @@ const FILES: Record<string, [type: string, body: string]> = {
   '/': ['text/html; charset=utf-8', page],
   '/app.js': ['text/javascript; charset=utf-8', script],
   '/style.css': ['text/css; charset=utf-8', style],
+  '/icon.svg': ['image/svg+xml', icon],
   '/certificate': ['text/html; charset=utf-8', guide],
   '/certificate.js': ['text/javascript; charset=utf-8', guideScript],
 }
@@ -262,7 +264,7 @@ export class PhoneServer {
 
     const file = FILES[pathname]
     if (file && req.method === 'GET') {
-      res.setHeader('content-security-policy', "default-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'")
+      res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
       res.writeHead(200, { 'content-type': file[0] }).end(file[1])
       return
     }

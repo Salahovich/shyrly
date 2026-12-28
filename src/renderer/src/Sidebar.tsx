@@ -1,6 +1,7 @@
 import { Monitor, MonitorSmartphone, Plus, QrCode, Settings, ShieldCheck, Smartphone } from 'lucide-react'
 import type { AppState, Device, Transfer } from '../../shared/types'
 import { platformName, progressOf } from './format'
+import { Logo } from './Logo'
 
 export const ALL = 'all'
 
@@ -33,6 +34,7 @@ export function Sidebar(props: Props) {
   return (
     <aside className="sidebar">
       <div className="titlebar sidebar-title">
+        <Logo size={18} />
         <span className="wordmark">Shyrly</span>
       </div>
       <nav className="devices" aria-label="Devices">

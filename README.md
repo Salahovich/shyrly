@@ -1,6 +1,4 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
-# Shyrly
+# <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" height="56" alt="Shyrly"></picture>
 
 Share files between the computers on your local network. Drop files on a device, the other side accepts, done. Phones join through their browser. No account and no server.
 
@@ -22,11 +20,13 @@ To make sure a computer is the one you think it is, open it and choose **Verify*
 - Drop them anywhere else, paste them, or use **Add files** and **Add folder** to collect them first, then press **Send**. With **All devices** open they go to everyone online.
 - Received files land in `Downloads/Shyrly`. Nothing is ever overwritten.
 
+Closing the window leaves Shyrly running beside the clock, so files keep arriving. The icon gets a pink dot when something waits for your answer. Right-click it to quit. In Settings you can turn this off, or have Shyrly start with Windows.
+
 Windows Firewall often blocks Shyrly without asking. The app then shows a notice with a **Fix firewall** button, which adds a rule for the local network only. The ports are TCP 53531 (computers), TCP 53532 and 53533 (phones) and UDP 53530 (discovery). If a computer still does not show up, use **+** to add it by IP address.
 
 ### Agents
 
-Agents such as Claude Code and Codex can send files for you: "send the report to my phone". Turn it on under **Settings, Agent access**, and copy the setup for your agent. Shyrly has to be open.
+Agents such as Claude Code and Codex can send files for you: "send the report to my phone". Turn it on under **Settings, Agent access**, and copy the setup for your agent. Shyrly has to be running, but its window can be closed.
 
 Shyrly asks you before anything leaves, and lists the real path of every file. For verified computers and encrypted phones you can choose to always allow it. Files that look like passwords or keys are asked about every time.
 
@@ -37,6 +37,7 @@ npm install
 npm run dev
 npm test
 npm run typecheck
+npm run icons  # PNG icons from the SVG files in assets/
 npm run dist   # installer for the current system, in dist/
 ```
 
@@ -47,8 +48,9 @@ To run a second copy on the same computer, start it with its own data folder: se
 | Path | Role |
 | --- | --- |
 | `src/core` | Discovery, connections and transfers. Plain Node, no Electron. |
-| `src/main`, `src/preload` | Window, notifications and the bridge to the page. |
+| `src/main`, `src/preload` | Window, tray, notifications and the bridge to the page. |
 | `src/renderer` | React interface. |
+| `assets` | Logo and icons, see [BRAND.md](assets/BRAND.md). |
 
 - **Discovery:** each device announces itself every three seconds over UDP multicast and broadcast.
 - **Identity:** each device has its own certificate, and its fingerprint is the device id. Transfers use mutual TLS 1.3, and the sender checks the fingerprint before sending anything.

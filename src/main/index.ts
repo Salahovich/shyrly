@@ -16,6 +16,8 @@ import { ShareNode, UserError } from '../core/node'
 import { describePaths } from '../core/paths'
 import type { ShyrlyApi, Transfer } from '../shared/types'
 import { allowThroughFirewall, isBlockedByFirewall } from './firewall'
+import { canStartAtLogin, HIDDEN_FLAG, setStartAtLogin, startedAtLogin, startsAtLogin } from './startup'
+import { TrayIcon } from './tray'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -24,6 +26,8 @@ if (process.env.SHYRLY_DATA_DIR) app.setPath('userData', process.env.SHYRLY_DATA
 
 let window: BrowserWindow | undefined
 let node: ShareNode
+let tray: TrayIcon | undefined
+let quitting = false
 let stopped = false
 
 const chrome = () =>
@@ -54,16 +58,10 @@ function createWindow(): void {
     void node.closePairing()
   })
   window.on('close', (event) => {
-    if (!node.hasOpenTransfers()) return
-    const choice = dialog.showMessageBoxSync(window!, {
-      type: 'question',
-      message: 'Files are still being transferred',
-      detail: 'Closing Shyrly cancels them.',
-      buttons: ['Keep open', 'Cancel transfers and close'],
-      defaultId: 0,
-      cancelId: 0,
-    })
-    if (choice === 0) event.preventDefault()
+    if (quitting) return
+    if (staysInTray()) return explainTray()
+    if (confirmQuit()) quitting = true
+    else event.preventDefault()
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -72,7 +70,32 @@ function createWindow(): void {
   else void window.loadFile(join(here, '../renderer/index.html'))
 }
 
+const staysInTray = (): boolean => tray !== undefined && node.snapshot().settings.closeToTray
+
+function explainTray(): void {
+  if (node.snapshot().settings.explainedTray || !Notification.isSupported()) return
+  node.updateSettings({ explainedTray: true })
+  const where = process.platform === 'darwin' ? 'the menu bar' : 'the icon beside the clock'
+  showNotification('Shyrly is still running', `It keeps receiving files. Quit it from ${where}.`)
+}
+
+/** Quitting cancels transfers, so it asks first when some are running. */
+function confirmQuit(): boolean {
+  if (!node.hasOpenTransfers()) return true
+  const question = {
+    type: 'question' as const,
+    message: 'Files are still being transferred',
+    detail: 'Quitting Shyrly cancels them.',
+    buttons: ['Keep going', 'Cancel transfers and quit'],
+    defaultId: 0,
+    cancelId: 0,
+  }
+  return (window ? dialog.showMessageBoxSync(window, question) : dialog.showMessageBoxSync(question)) === 1
+}
+
 function focusWindow(): void {
+  // Still starting: main() opens the window itself.
+  if (!tray) return
   if (!window) return createWindow()
   if (window.isMinimized()) window.restore()
   window.show()
@@ -80,11 +103,22 @@ function focusWindow(): void {
 }
 
 function notify(title: string, body: string): void {
-  if (window?.isFocused() || !Notification.isSupported()) return
+  if (!window?.isFocused() && Notification.isSupported()) showNotification(title, body)
+}
+
+function showNotification(title: string, body: string): void {
   const notification = new Notification({ title, body })
-  notification.on('click', focusWindow)
+  // Without a reference, a notification can be collected before it is clicked.
+  notifications.add(notification)
+  notification.on('click', () => {
+    notifications.delete(notification)
+    focusWindow()
+  })
+  notification.on('close', () => notifications.delete(notification))
   notification.show()
 }
+
+const notifications = new Set<Notification>()
 
 const describe = ({ items }: Transfer): string =>
   items.length === 1 ? items[0]!.name : `${items[0]!.name} and ${items.length - 1} more`
@@ -122,10 +156,12 @@ const handlers: Handlers = {
     })
     if (filePaths[0]) node.updateSettings({ saveDir: filePaths[0] })
   },
-  updateSettings: async ({ name, saveDir, visible, theme, tailscale }) => {
-    node.updateSettings({ name, saveDir, visible, theme, tailscale })
+  updateSettings: async ({ name, saveDir, visible, theme, tailscale, closeToTray }) => {
+    node.updateSettings({ name, saveDir, visible, theme, tailscale, closeToTray })
     if (theme) nativeTheme.themeSource = theme
   },
+  getStartAtLogin: async () => (canStartAtLogin() ? startsAtLogin() : undefined),
+  setStartAtLogin: async (enabled) => setStartAtLogin(enabled),
   untrust: async (id) => node.untrust(id),
   addAddress: (address) => node.addAddress(address),
   removeAddress: async (address) => node.removeAddress(address),
@@ -179,7 +215,17 @@ async function main(): Promise<void> {
     window?.setBackgroundColor(background)
     if (process.platform !== 'darwin') window?.setTitleBarOverlay(overlay)
   })
-  node.on('change', () => window?.webContents.send('state', node.snapshot()))
+  tray = new TrayIcon({
+    resources: join(here, '../../resources'),
+    onOpen: focusWindow,
+    onQuit: () => app.quit(),
+  })
+  node.on('change', () => {
+    const state = node.snapshot()
+    window?.webContents.send('state', state)
+    const offers = state.transfers.filter(({ direction, status }) => direction === 'in' && status === 'waiting')
+    tray?.update(offers.length + state.agentRequests.length + (state.verification ? 1 : 0))
+  })
   node.on('offer', (transfer) => {
     if (!window?.isFocused()) window?.flashFrame(true)
     notify(`${transfer.peerName} wants to send you files`, describe(transfer))
@@ -203,17 +249,27 @@ async function main(): Promise<void> {
     }
   })
   registerIpc()
-  createWindow()
+  if (!startedAtLogin()) createWindow()
 }
 
 if (app.requestSingleInstanceLock()) {
-  app.on('second-instance', focusWindow)
+  app.on('second-instance', (_event, argv) => {
+    if (!argv.includes(HIDDEN_FLAG)) focusWindow()
+  })
   app.on('activate', focusWindow)
-  app.on('window-all-closed', () => app.quit())
+  app.on('window-all-closed', () => {
+    if (quitting || !staysInTray()) app.quit()
+  })
+  app.on('before-quit', (event) => {
+    if (quitting || !node) return
+    if (confirmQuit()) quitting = true
+    else event.preventDefault()
+  })
   app.on('will-quit', (event) => {
     if (stopped || !node) return
     event.preventDefault()
     stopped = true
+    tray?.destroy()
     // An unreachable device must not hold up quitting.
     const limit = new Promise((resolve) => setTimeout(resolve, 2000))
     // Windows are closed by now, and a second app.quit() can be ignored here.

@@ -76,6 +76,8 @@ afterEach(async () => {
 
 test('phones join with the code and get distinct names', async () => {
   expect(await (await fetch(base)).text()).toContain('/app.js')
+  const icon = await fetch(`${base}/icon.svg`)
+  expect(icon.headers.get('content-type')).toBe('image/svg+xml')
   await pair()
   await pair()
   expect(phones().map(({ name, online }) => [name, online])).toEqual([

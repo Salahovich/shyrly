@@ -103,6 +103,10 @@ export interface Settings {
   theme: ThemeChoice
   /** Look for the user's own computers on their tailnet. */
   tailscale: boolean
+  /** Closing the window leaves Shyrly running beside the clock. */
+  closeToTray: boolean
+  /** Whether the user was told that closing the window does not quit. */
+  explainedTray: boolean
   /** Devices whose files are accepted without asking. */
   trusted: TrustedDevice[]
   /** Devices whose code was compared on both screens. */
@@ -114,7 +118,10 @@ export interface Settings {
   addresses: string[]
 }
 
-export type EditableSettings = Pick<Settings, 'name' | 'saveDir' | 'visible' | 'theme' | 'tailscale'>
+export type EditableSettings = Pick<
+  Settings,
+  'name' | 'saveDir' | 'visible' | 'theme' | 'tailscale' | 'closeToTray' | 'explainedTray'
+>
 
 export interface AppState {
   self: { id: string; platform: string; addresses: string[]; port: number }
@@ -154,6 +161,9 @@ export interface ShyrlyApi {
   openSaveDir(): Promise<void>
   chooseSaveDir(): Promise<void>
   updateSettings(patch: Partial<EditableSettings>): Promise<void>
+  /** Undefined where the system or this copy of Shyrly does not support it. */
+  getStartAtLogin(): Promise<boolean | undefined>
+  setStartAtLogin(enabled: boolean): Promise<void>
   untrust(deviceId: string): Promise<void>
   addAddress(address: string): Promise<void>
   removeAddress(address: string): Promise<void>

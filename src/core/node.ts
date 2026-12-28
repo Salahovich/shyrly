@@ -151,6 +151,9 @@ export class ShareNode extends EventEmitter<{
       visible: true,
       theme: 'system',
       tailscale: true,
+      // Many Linux desktops show no tray, which would leave no way back.
+      closeToTray: process.platform !== 'linux',
+      explainedTray: false,
       trusted: [],
       verified: [],
       agentAccess: false,
@@ -313,6 +316,8 @@ export class ShareNode extends EventEmitter<{
     if (patch.visible !== undefined) settings.visible = patch.visible
     if (patch.theme !== undefined) settings.theme = patch.theme
     if (patch.tailscale !== undefined) settings.tailscale = patch.tailscale
+    if (patch.closeToTray !== undefined) settings.closeToTray = patch.closeToTray
+    if (patch.explainedTray !== undefined) settings.explainedTray = patch.explainedTray
     if (patch.tailscale || patch.visible) void this.searchTailnet(false)
     if (wasVisible && !settings.visible) void this.discovery?.sayBye()
     else this.discovery?.announce(false)

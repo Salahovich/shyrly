@@ -23,6 +23,8 @@ const channels = [
   'openSaveDir',
   'chooseSaveDir',
   'updateSettings',
+  'getStartAtLogin',
+  'setStartAtLogin',
   'untrust',
   'addAddress',
   'removeAddress',

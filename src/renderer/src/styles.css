@@ -149,11 +149,25 @@ svg {
 }
 
 .sidebar-title {
+  gap: 8px;
   padding: 0 18px;
 }
 
 [data-platform='darwin'] .sidebar-title {
   padding-left: 84px;
+}
+
+.logo {
+  --logo-top: light-dark(#ff7fa8, #ffb3cc);
+  --logo-bottom: light-dark(#2453e0, #6d95ff);
+}
+
+.logo path:first-child {
+  fill: var(--logo-top);
+}
+
+.logo path:last-child {
+  fill: var(--logo-bottom);
 }
 
 .wordmark {

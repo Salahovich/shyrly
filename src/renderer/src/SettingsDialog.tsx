@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AppState, ThemeChoice } from '../../shared/types'
 import type { Run } from './App'
 import { Dialog } from './Dialog'
@@ -19,6 +19,8 @@ interface Props {
 export function SettingsDialog({ state, run, onAgents, onClose }: Props) {
   const { settings } = state
   const [name, setName] = useState(settings.name)
+  const [startAtLogin, setStartAtLogin] = useState<boolean>()
+  useEffect(() => void window.shyrly.getStartAtLogin().then(setStartAtLogin), [])
   const saveName = (): void => {
     if (name.trim() === '') setName(settings.name)
     else if (name !== settings.name) void run(() => window.shyrly.updateSettings({ name }))
@@ -81,6 +83,43 @@ export function SettingsDialog({ state, run, onAgents, onClose }: Props) {
             className="switch"
             checked={settings.tailscale}
             onChange={(event) => run(() => window.shyrly.updateSettings({ tailscale: event.target.checked }))}
+          />
+        </label>
+      )}
+
+      <label className="setting">
+        <div>
+          <h3>Keep running when closed</h3>
+          <p>
+            Closing the window leaves Shyrly {window.shyrly.platform === 'darwin' ? 'in the menu bar' : 'beside the clock'},
+            ready to receive.
+          </p>
+        </div>
+        <input
+          type="checkbox"
+          role="switch"
+          className="switch"
+          checked={settings.closeToTray}
+          onChange={(event) => run(() => window.shyrly.updateSettings({ closeToTray: event.target.checked }))}
+        />
+      </label>
+
+      {startAtLogin !== undefined && (
+        <label className="setting">
+          <div>
+            <h3>{window.shyrly.platform === 'win32' ? 'Start with Windows' : 'Open at login'}</h3>
+            <p>Shyrly starts quietly, without opening its window.</p>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={startAtLogin}
+            onChange={async (event) => {
+              const enabled = event.target.checked
+              await run(() => window.shyrly.setStartAtLogin(enabled))
+              setStartAtLogin(await window.shyrly.getStartAtLogin())
+            }}
           />
         </label>
       )}
