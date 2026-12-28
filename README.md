@@ -52,7 +52,7 @@ To run a second copy on the same computer, start it with its own data folder: se
 
 GitHub then builds the installer and publishes it. The button on the download page always points to the latest release.
 
-The page itself is in `docs`. To publish a change to it: `git subtree push --prefix docs origin gh-pages`.
+The page itself is in `docs`. GitHub Pages publishes every change to it on `master`.
 
 ## How it works
 
