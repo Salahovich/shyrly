@@ -116,14 +116,20 @@ function statusText(transfer: Transfer): string {
 }
 
 function TransferRow({ transfer, showPeer, run }: { transfer: Transfer; showPeer: boolean; run: Run }) {
-  const { id, status, direction } = transfer
+  const { id, status, direction, from, peerName } = transfer
   const open = status === 'waiting' || status === 'active'
   return (
     <article className="transfer" data-direction={direction} data-status={status}>
-      {showPeer && (
+      {from ? (
         <h3>
-          {direction === 'in' ? 'From' : 'To'} {transfer.peerName}
+          {from.name} to {peerName}
         </h3>
+      ) : (
+        showPeer && (
+          <h3>
+            {direction === 'in' ? 'From' : 'To'} {peerName}
+          </h3>
+        )
       )}
       <div className="bubble">
         <ItemList transfer={transfer} />
@@ -145,7 +151,7 @@ function TransferRow({ transfer, showPeer, run }: { transfer: Transfer; showPeer
             Show in folder
           </button>
         )}
-        {!open && status !== 'done' && direction === 'out' && (
+        {!open && status !== 'done' && transfer.sourcePaths && (
           <button className="text-button" onClick={() => run(() => window.shyrly.sendAgain(id))}>
             Send again
           </button>

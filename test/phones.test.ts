@@ -78,6 +78,10 @@ test('phones join with the code and get distinct names', async () => {
   expect(await (await fetch(base)).text()).toContain('/app.js')
   const icon = await fetch(`${base}/icon.svg`)
   expect(icon.headers.get('content-type')).toBe('image/svg+xml')
+  for (const name of ['dm-sans', 'dm-sans-ext']) {
+    const font = Buffer.from(await (await fetch(`${base}/${name}.woff2`)).arrayBuffer())
+    expect(font.subarray(0, 4).toString()).toBe('wOF2')
+  }
   await pair()
   await pair()
   expect(phones().map(({ name, online }) => [name, online])).toEqual([

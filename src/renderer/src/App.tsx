@@ -126,7 +126,7 @@ export function App() {
   }
 
   const transfers = device
-    ? state.transfers.filter((transfer) => transfer.peerId === device.id)
+    ? state.transfers.filter((transfer) => transfer.peerId === device.id || transfer.from?.id === device.id)
     : state.transfers
 
   return (

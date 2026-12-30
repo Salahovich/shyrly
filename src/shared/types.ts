@@ -1,7 +1,10 @@
 export type ThemeChoice = 'system' | 'light' | 'dark'
 
 export interface Device {
-  /** SHA-256 fingerprint of the device's certificate, or "phone-" and a UUID. */
+  /**
+   * SHA-256 fingerprint of the device's certificate, or "phone-" and a UUID.
+   * Phones of another computer have "@" and that computer's id added.
+   */
   id: string
   name: string
   kind: 'computer' | 'phone'
@@ -12,6 +15,8 @@ export interface Device {
   via?: 'local' | 'tailscale'
   /** Phones on plain Wi-Fi are the only connections without encryption. */
   encrypted: boolean
+  /** Name of the computer this phone is connected to, if it is not this one. */
+  through?: string
 }
 
 export interface TransferItem {
@@ -34,6 +39,8 @@ export interface Transfer {
   direction: 'in' | 'out'
   peerId: string
   peerName: string
+  /** Set when this computer only passes the files on, for one of the phones involved. */
+  from?: { id: string; name: string }
   items: TransferItem[]
   fileCount: number
   totalBytes: number

@@ -24,6 +24,7 @@ function statusOf(device: Device, transfers: Transfer[]): string {
   }
   if (own.some((entry) => entry.status === 'waiting')) return 'Waiting for reply'
   if (!device.online) return device.kind === 'phone' ? 'Page closed' : 'Offline'
+  if (device.through) return `Phone through ${device.through}`
   const kind = device.kind === 'phone' ? 'Phone' : platformName(device.platform)
   return device.via === 'tailscale' ? `${kind} on Tailscale` : kind
 }

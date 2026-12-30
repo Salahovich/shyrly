@@ -1,5 +1,5 @@
 import { Agent, request as httpRequest, type IncomingMessage } from 'node:http'
-import type { Readable } from 'node:stream'
+import type { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { connect, type TLSSocket } from 'node:tls'
 import { type Identity, normalizeFingerprint } from './identity'
@@ -21,9 +21,10 @@ interface Target {
 /** One TLS connection to a device, checked against its certificate before any data is sent. */
 export class Connection {
   peerId?: string
-  private readonly agent = new Agent({ keepAlive: true, maxSockets: 1 })
+  private readonly agent: Agent
 
-  constructor(identity: Identity, target: Target, connectTimeout = 5000) {
+  constructor(identity: Identity, target: Target, connectTimeout = 5000, maxSockets = 1) {
+    this.agent = new Agent({ keepAlive: true, maxSockets })
     this.agent.createConnection = (_options, callback) => {
       const socket = connect({
         host: target.host,
@@ -119,6 +120,54 @@ export class Connection {
     if (sent.status === 'rejected') throw sent.reason
     if (answered.status === 'rejected') throw answered.reason
     return answered.value
+  }
+
+  /** Posts a request whose answer keeps coming, one JSON value per line, until the other side ends it. */
+  async follow<T>(
+    path: string,
+    body: unknown,
+    signal: AbortSignal,
+    onLine: (line: T) => void,
+  ): Promise<{ status: number; error?: string }> {
+    const data = Buffer.from(JSON.stringify(body))
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+      const headers = { 'content-type': 'application/json', 'content-length': data.length }
+      httpRequest({ agent: this.agent, host: 'shyrly', method: 'POST', path, signal, headers })
+        // Stays attached, because a lost connection is also reported here.
+        .on('error', reject)
+        .once('response', resolve)
+        .end(data)
+    })
+    const status = res.statusCode ?? 0
+    if (status !== 200) {
+      const { error } = ((await readJson(res, 1 << 16)) ?? {}) as { error?: string }
+      return { status, error }
+    }
+    let rest = ''
+    res.setEncoding('utf8')
+    for await (const chunk of res) {
+      const lines = (rest + chunk).split('\n')
+      rest = lines.pop()!
+      if (rest.length > 1 << 16) throw new Error('Message too large')
+      for (const line of lines) onLine(JSON.parse(line) as T)
+    }
+    return { status }
+  }
+
+  /** Fetches part of a file into "output". Both ends are included. */
+  async download(path: string, start: number, end: number, output: Writable): Promise<void> {
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+      const headers = { range: `bytes=${start}-${end}` }
+      const req = httpRequest({ agent: this.agent, host: 'shyrly', path, headers })
+      req.on('error', reject).once('response', resolve).end()
+      // A finished request leaves its connection open for the next file.
+      output.once('close', () => output.writableFinished || req.destroy())
+    })
+    if (res.statusCode !== 200) {
+      res.destroy()
+      throw new Error('The file is no longer offered')
+    }
+    await pipeline(res, output)
   }
 
   close(): void {

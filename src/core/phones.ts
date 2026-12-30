@@ -1,24 +1,26 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { type AddressInfo, createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net'
 import { join } from 'node:path'
-import { type Readable, Transform } from 'node:stream'
+import { PassThrough, type Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { TLSSocket } from 'node:tls'
 import { ZipFile } from 'yazl'
+import font from '@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?inline'
+import fontExt from '@fontsource-variable/dm-sans/files/dm-sans-latin-ext-wght-normal.woff2?inline'
 import icon from '../../assets/icon.svg?raw'
 import script from '../phone/app.js?raw'
 import guide from '../phone/certificate.html?raw'
 import guideScript from '../phone/certificate.js?raw'
 import page from '../phone/index.html?raw'
 import style from '../phone/style.css?raw'
-import type { PairedPhone, PhoneLink, Transfer, TransferItem } from '../shared/types'
+import type { Device, PairedPhone, PhoneLink, Transfer, TransferItem } from '../shared/types'
 import { PhoneCertificates } from './certificates'
 import { readJson } from './connection'
+import { UserError } from './errors'
 import { reply } from './http'
 import { phoneInterfaces } from './network'
-import type { PlannedFile } from './paths'
+import { CHUNK_BYTES, openFile, type SharedFile } from './paths'
 import { JsonFile } from './store'
 import { isTailscaleAddress, tailscaleAddress } from './tailscale'
 
@@ -30,12 +32,19 @@ const MAX_WRONG_CODES = 10
 /** No 0/O or 1/I/L, because the code can also be typed. */
 const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
 const SHOWN_TRANSFERS = 30
+/** How long a page may take to start sending a file. Phones pause pages that are in the background. */
+const WANT_MS = 30_000
 
-const FILES: Record<string, [type: string, body: string]> = {
+/** Fonts come as data URLs, because this file is bundled without assets of its own. */
+const bytesOf = (dataUrl: string): Buffer => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64')
+
+const FILES: Record<string, [type: string, body: string | Buffer]> = {
   '/': ['text/html; charset=utf-8', page],
   '/app.js': ['text/javascript; charset=utf-8', script],
   '/style.css': ['text/css; charset=utf-8', style],
   '/icon.svg': ['image/svg+xml', icon],
+  '/dm-sans.woff2': ['font/woff2', bytesOf(font)],
+  '/dm-sans-ext.woff2': ['font/woff2', bytesOf(fontExt)],
   '/certificate': ['text/html; charset=utf-8', guide],
   '/certificate.js': ['text/javascript; charset=utf-8', guideScript],
 }
@@ -49,7 +58,7 @@ interface Phone extends PairedPhone {
 
 interface Download {
   item: TransferItem
-  files: PlannedFile[]
+  files: SharedFile[]
   ticket: string
   sentBytes: number
   saved: boolean
@@ -61,6 +70,19 @@ interface Outgoing {
   open: Set<ServerResponse>
 }
 
+/** Part of a file that a phone offered and somebody is waiting for. */
+interface Want {
+  phoneId: string
+  transferId: string
+  index: number
+  start: number
+  end: number
+  output: PassThrough
+}
+
+/** A device a phone can send to. */
+export type PhoneTarget = Pick<Device, 'id' | 'name' | 'kind' | 'platform' | 'through'>
+
 /** What phones need from the rest of the app. */
 export interface PhoneHost {
   computerName(): string
@@ -68,16 +90,16 @@ export interface PhoneHost {
   nameAt(address: string): string | undefined
   /** Marks a phone as online for the given time. */
   seen(phone: PairedPhone & { platform: string }, address: string, ttl: number): void
+  /** Everything a phone can send to right now, this computer first. */
+  targetsFor(phoneId: string): PhoneTarget[]
   transfersWith(phoneId: string): Transfer[]
-  /** Returns an error message when the offer is refused outright. */
-  receiveOffer(phoneId: string, offer: unknown): string | undefined
+  /** Offers files to this computer or passes the offer on. Returns an error message when it is refused outright. */
+  receiveOffer(phoneId: string, offer: object): string | undefined
   upload(phoneId: string, transferId: string, index: number, req: IncomingMessage, res: ServerResponse): Promise<void>
   cancel(phoneId: string, transferId: string): void
   finish(transfer: Transfer, status: Transfer['status'], error?: string): void
   changed(): void
 }
-
-export const isPhone = (deviceId: string): boolean => deviceId.startsWith('phone-')
 
 /**
  * Serves a small web page to phones, which cannot run Shyrly itself. A phone
@@ -90,6 +112,8 @@ export const isPhone = (deviceId: string): boolean => deviceId.startsWith('phone
 export class PhoneServer {
   private readonly phones: JsonFile<Phone[]>
   private readonly outgoing = new Map<string, Outgoing>()
+  /** By the ticket the phone answers with. */
+  private readonly wants = new Map<string, Want>()
   private readonly waiting = new Set<() => void>()
   /** Open polls per phone. */
   private readonly polls = new Map<string, number>()
@@ -182,7 +206,7 @@ export class PhoneServer {
   }
 
   /** Offers files to a phone. They are streamed when its owner taps Save. */
-  send(transfer: Transfer, files: PlannedFile[]): void {
+  send(transfer: Transfer, files: SharedFile[]): void {
     const downloads = transfer.items.map((item, index) => ({
       item,
       files: files.filter((file) => file.item === index),
@@ -199,6 +223,38 @@ export class PhoneServer {
     const sending = this.outgoing.get(transferId)
     this.outgoing.delete(transferId)
     sending?.open.forEach((res) => res.destroy())
+  }
+
+  /** Asks a phone's page for part of a file it offered. Pages can only push, so it sends that in a new request. */
+  request(phoneId: string, transferId: string, index: number, start: number, end: number): Readable {
+    const output = new PassThrough({ highWaterMark: CHUNK_BYTES })
+    const ticket = randomBytes(16).toString('hex')
+    const giveUp = setTimeout(() => {
+      if (!this.wants.has(ticket)) return
+      const name = this.phones.value.find((phone) => phone.id === phoneId)?.name ?? 'The phone'
+      output.destroy(new UserError(`${name} did not answer. Its page has to stay open while it sends.`))
+    }, WANT_MS)
+    output.once('close', () => {
+      clearTimeout(giveUp)
+      if (this.wants.delete(ticket)) this.wake()
+    })
+    this.wants.set(ticket, { phoneId, transferId, index, start, end, output })
+    this.wake()
+    return output
+  }
+
+  private async receiveWanted(phone: Phone, ticket: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const want = this.wants.get(ticket)
+    if (want?.phoneId !== phone.id) return reply(res, 404, { error: 'Nobody is waiting for this.' })
+    if (Number(req.headers['content-length']) !== want.end - want.start + 1) return reply(res, 400, {})
+    this.wants.delete(ticket)
+    try {
+      await pipeline(req, want.output)
+    } catch {
+      // The receiver stopped or the phone did. Whoever reads the output finds out by itself.
+      return reply(res, 410, {})
+    }
+    reply(res, 200, {})
   }
 
   /** Answers polls whose phone has something new to show. */
@@ -265,6 +321,8 @@ export class PhoneServer {
     const file = FILES[pathname]
     if (file && req.method === 'GET') {
       res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
+      // Fonts do not change, and loading them again would make the text jump.
+      if (file[0] === 'font/woff2') res.setHeader('cache-control', 'max-age=604800')
       res.writeHead(200, { 'content-type': file[0] }).end(file[1])
       return
     }
@@ -295,6 +353,7 @@ export class PhoneServer {
     const route = `${req.method} ${action}`
     if (route === 'GET state') return this.poll(phone, searchParams.get('v') ?? '', req, res)
     if (route === 'PUT upload') return this.host.upload(phone.id, id ?? '', Number(index), req, res)
+    if (route === 'PUT wanted') return this.receiveWanted(phone, id ?? '', req, res)
     if (route === 'POST name') {
       const { name } = ((await readJson(req, 4096)) ?? {}) as { name?: unknown }
       const cleaned = cleanPhoneName(name)
@@ -416,11 +475,16 @@ export class PhoneServer {
       .transfersWith(phone.id)
       .slice(-SHOWN_TRANSFERS)
       .map((transfer) => {
-        const { id, direction, status, error, items, fileCount, totalBytes, doneBytes } = transfer
-        const downloads = this.outgoing.get(id)?.downloads
+        const { id, direction, peerName, from, status, error, items, fileCount, totalBytes, doneBytes } = transfer
+        const computer = this.host.computerName()
+        const toPhone = direction === 'out' && transfer.peerId === phone.id
+        // The addresses to save from are only for the phone that receives.
+        const downloads = toPhone ? this.outgoing.get(id)?.downloads : undefined
         return {
           id,
-          toPhone: direction === 'out',
+          toPhone,
+          peer: toPhone ? (from?.name ?? computer) : direction === 'in' ? computer : peerName,
+          relayed: from !== undefined,
           status,
           error,
           fileCount,
@@ -437,7 +501,11 @@ export class PhoneServer {
         }
       })
     const { name, encrypted = false } = phone
-    return JSON.stringify({ computer: this.host.computerName(), name, encrypted, transfers })
+    const wanted = [...this.wants]
+      .filter(([, want]) => want.phoneId === phone.id)
+      .map(([ticket, { transferId, index, start, end }]) => ({ ticket, transferId, index, start, end }))
+    const devices = this.host.targetsFor(phone.id)
+    return JSON.stringify({ computer: this.host.computerName(), name, encrypted, devices, transfers, wanted })
   }
 
   /** The random ticket in the address stands in for the key, which links cannot carry. */
@@ -492,7 +560,7 @@ export class PhoneServer {
     })
     let finished = false
     try {
-      const source = zipped ? zipOf(files, count) : fileRange(files[0]!, start, end)
+      const source = zipped ? zipOf(files, count) : openFile(files[0]!, start, end)
       await pipeline(source, count, res)
       finished = zipped || end === item.size - 1
     } catch {
@@ -567,14 +635,20 @@ export function parseRange(
   return start <= end ? { start, end } : undefined
 }
 
-const fileRange = (file: PlannedFile, start: number, end: number): Readable | Buffer[] =>
-  file.size === 0 ? [] : createReadStream(file.source, { start, end, highWaterMark: 1 << 18 })
-
-function zipOf(files: PlannedFile[], consumer: Transform): NodeJS.ReadableStream {
+function zipOf(files: SharedFile[], consumer: Transform): NodeJS.ReadableStream {
   const zip = new ZipFile()
   zip.on('error', (error) => consumer.destroy(error as Error))
   // Photos and videos do not get smaller, so nothing is compressed.
-  for (const file of files) zip.addFile(file.source, file.path, { compress: false })
+  for (const file of files) {
+    if ('source' in file) zip.addFile(file.source, file.path, { compress: false })
+    else {
+      zip.addReadStreamLazy(file.path, { compress: false, size: file.size }, (use) => {
+        const source = openFile(file)
+        consumer.once('close', () => source.destroy())
+        use(null, source)
+      })
+    }
+  }
   zip.end()
   return zip.outputStream
 }

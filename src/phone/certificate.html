@@ -4,15 +4,24 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0a" />
     <title>Install certificate - Shyrly</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <header class="titlebar">
+      <svg class="logo" viewBox="10 10 44 44" aria-hidden="true">
+        <path d="M50 10H28.25a13.75 13.75 0 0 0 0 27.5H30.5v-14H50z" />
+        <path d="M50 10H28.25a13.75 13.75 0 0 0 0 27.5H30.5v-14H50z" transform="rotate(180 32 32)" />
+      </svg>
+      <p class="wordmark">Shyrly</p>
+    </header>
     <article class="guide">
       <h1>Encrypt this connection</h1>
       <p>Install your computer's certificate so this phone can recognize it and encrypt what you share.</p>
-      <a class="primary" href="/shyrly.crt" download="shyrly.crt">Download certificate</a>
+      <a class="button button-primary" href="/shyrly.crt" download="shyrly.crt">Download certificate</a>
 
       <section data-for="ios">
         <h2>On iPhone and iPad</h2>

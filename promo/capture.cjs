@@ -164,20 +164,20 @@ async function capturePhone() {
   nativeTheme.themeSource = 'light'
   const { window, run, shoot } = await open(2.5)
   const page = readFileSync(join(root, 'src/phone/index.html'), 'utf8').match(/<body>([\s\S]*?)<script/)[1]
-  const style = readFileSync(join(root, 'src/phone/style.css'), 'utf8').replace(/^body \{/m, '#phone {')
+  const style = readFileSync(join(root, 'src/phone/style.css'), 'utf8').replace(/^body \{/m, '#phone {').replace('/dm-sans.woff2', font.href)
   const file = join(out, 'phone.html')
   // The page asks its computer for news; here the answers are staged.
   writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>${style}
     html, body { background: transparent !important; margin: 0 } #phone { position: absolute; left: 100px; top: 60px; margin: 0; width: 340px; min-height: 0 !important; height: 690px;
       background: var(--background); border-radius: 44px; overflow: hidden; padding-top: 26px; outline: 11px solid #15171c;
       box-shadow: 0 0 0 12.5px #3a3e48, 0 40px 70px 10px rgb(60 10 30 / 34%) }
-    footer { position: absolute !important; left: 0; right: 0; bottom: 0; background: var(--background) }
+    #dock { position: absolute !important; left: 0; right: 0; bottom: 0 }
     /* The film does not say which kind of connection this is, so it does not claim encryption. */
     #status { visibility: hidden }
     #phone::before { content: ''; position: absolute; left: 50%; top: 11px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: #15171c }</style>
     <body><div id="phone">${page}</div><script>
       let version = 0, view
-      const base = { computer: 'Studio PC', name: 'My phone', encrypted: true }
+      const base = { computer: 'Studio PC', name: 'My phone', encrypted: true, wanted: [], devices: [{ id: 'pc', name: 'Studio PC', kind: 'computer', platform: 'win32' }] }
       window.stage = (transfers) => { view = { ...base, transfers }; version++ }
       stage([])
       Object.defineProperty(window, 'localStorage', { value: { getItem: () => 'key', setItem() {}, removeItem() {} } })
@@ -188,7 +188,7 @@ async function capturePhone() {
   await shoot('phone_empty', '#phone', 70)
   const size = 48e6
   const show = async (name, status, sent, saved) => {
-    await run(`stage([${JSON.stringify({ id: 'p', toPhone: true, status, doneBytes: sent, totalBytes: size, items: [{ name: 'Photos', kind: 'folder', size, sentBytes: sent, saved, url: '#' }] })}])`)
+    await run(`stage([${JSON.stringify({ id: 'p', toPhone: true, peer: 'Studio PC', fileCount: 24, status, doneBytes: sent, totalBytes: size, items: [{ name: 'Photos', kind: 'folder', size, sentBytes: sent, saved, url: '#' }] })}])`)
     await sleep(260)
     await shoot(name, '#phone', 70)
   }

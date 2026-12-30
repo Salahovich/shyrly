@@ -60,7 +60,7 @@ export function SettingsDialog({ state, run, onAgents, onClose }: Props) {
       <label className="setting">
         <div>
           <h3>Visible to others</h3>
-          <p>Computers on your network can find this one.</p>
+          <p>Computers on your network can find this one and its phones.</p>
         </div>
         <input
           type="checkbox"

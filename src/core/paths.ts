@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
+import { Readable } from 'node:stream'
 import type { PickedPath, TransferItem } from '../shared/types'
 import { UserError } from './errors'
 
@@ -11,6 +12,22 @@ export interface PlannedFile {
   size: number
   /** Index of the picked file or folder it belongs to. */
   item: number
+}
+
+/** A file on another device. Opening it asks that device for the bytes. */
+export interface RelayedFile extends Omit<PlannedFile, 'source'> {
+  /** Both ends are included, as in an HTTP range. */
+  open(start: number, end: number): Readable
+}
+
+export type SharedFile = PlannedFile | RelayedFile
+
+export const CHUNK_BYTES = 1 << 20
+
+export function openFile(file: SharedFile, start = 0, end = file.size - 1): Readable {
+  if (file.size === 0) return Readable.from([])
+  if ('open' in file) return file.open(start, end)
+  return createReadStream(file.source, { start, end, highWaterMark: CHUNK_BYTES })
 }
 
 export interface SendPlan {

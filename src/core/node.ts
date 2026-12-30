@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createWriteStream } from 'node:fs'
 import { mkdir, realpath, rename, rm, statfs } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server } from 'node:https'
 import type { AddressInfo } from 'node:net'
 import { dirname, isAbsolute, join, relative } from 'node:path'
-import { Transform } from 'node:stream'
+import { PassThrough, type Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { TLSSocket } from 'node:tls'
 import type {
@@ -27,8 +27,19 @@ import { type Identity, loadIdentity } from './identity'
 import { UserError } from './errors'
 import { reply } from './http'
 import { lanInterfaces, parseAddress } from './network'
-import { MAX_FILES, type PlannedFile, planSend, safeSegments, type SendPlan, uniqueName } from './paths'
-import { isPhone, PhoneServer } from './phones'
+import {
+  CHUNK_BYTES,
+  MAX_FILES,
+  openFile,
+  type PlannedFile,
+  planSend,
+  safeSegments,
+  type SendPlan,
+  type SharedFile,
+  uniqueName,
+} from './paths'
+import { parseRange, PhoneServer, type PhoneTarget } from './phones'
+import { hubOf, isPhone, isPhoneId, phoneIdOf, relayedFiles, remotePhoneId } from './relay'
 import { looksSecret } from './secrets'
 import { JsonFile } from './store'
 import { isTailscaleAddress, readTailnet, type Tailnet } from './tailscale'
@@ -51,7 +62,11 @@ const MAX_HISTORY = 200
 const MAX_AGENT_REQUESTS = 10
 const AGENT_REQUEST_MS = 10 * 60_000
 const MAX_WAITING_PER_DEVICE = 10
-const CHUNK_BYTES = 1 << 20
+const SHARE_PHONES_MS = 15_000
+const SHARED_PHONE_TTL_MS = 40_000
+const MAX_SHARED_PHONES = 50
+/** Saving several files at once needs more than one connection to their sender. */
+const RELAY_SOCKETS = 4
 
 export interface NodeOptions {
   dataDir: string
@@ -79,7 +94,20 @@ interface Peer {
   name: string
   platform: string
   routes: Map<string, Reachable>
+  /** Phones of another computer: whether their connection to it is encrypted. */
+  encrypted?: boolean
 }
+
+/** A phone connected to the computer that mentions it. */
+interface SharedPhone {
+  id: string
+  name: string
+  platform: string
+  encrypted?: boolean
+}
+
+/** What a hub reports back while one of its phones receives. */
+type RelayStatus = Pick<Transfer, 'status' | 'doneBytes' | 'error'>
 
 /** The other computer has started a check but not shown its half yet. */
 interface PendingVerification {
@@ -92,6 +120,10 @@ interface PendingVerification {
 interface OfferBody {
   id: string
   from: Announcement
+  /** The phone that sends this, when "from" only passes it on. */
+  phone?: SharedPhone
+  /** The phone this is for, when it is not for the computer itself. */
+  to?: string
   items: TransferItem[]
   files: { path: string; size: number }[]
 }
@@ -133,6 +165,10 @@ export class ShareNode extends EventEmitter<{
   private readonly peers = new Map<string, Peer>()
   private readonly incoming = new Map<string, Incoming>()
   private readonly outgoing = new Map<string, AbortController>()
+  /** Files offered to phones of other computers, which fetch them when their owner taps Save. */
+  private readonly served = new Map<string, { hubId: string; files: SharedFile[] }>()
+  /** Which phones each computer was last told about. */
+  private readonly phonesShared = new Map<string, { list: string; at: number }>()
   private readonly speedMarks = new Map<string, number>()
   private tailnet?: Tailnet
   private readingTailnet = false
@@ -145,6 +181,8 @@ export class ShareNode extends EventEmitter<{
 
   constructor(private readonly options: NodeOptions) {
     super()
+    // Every open transfer to a phone listens for changes.
+    this.setMaxListeners(0)
     this.settings = new JsonFile<Settings>(join(options.dataDir, 'settings.json'), {
       name: cleanName(options.defaultName),
       saveDir: options.defaultSaveDir,
@@ -175,8 +213,12 @@ export class ShareNode extends EventEmitter<{
       nameAt: (address) => this.tailnet?.names.get(address),
       seen: ({ id, name, platform }, address, ttl) =>
         this.seePeer(id, { name, platform, port: 0 }, address, ttl),
-      transfersWith: (id) => this.history.value.filter((transfer) => transfer.peerId === id),
-      receiveOffer: (id, offer) => {
+      targetsFor: (id) => this.targetsFor(id),
+      transfersWith: (id) =>
+        this.history.value.filter((transfer) => transfer.peerId === id || transfer.from?.id === id),
+      receiveOffer: (id, body) => {
+        const { to = this.id, ...offer } = body as { to?: unknown }
+        if (to !== this.id) return this.passOnFromPhone(id, String(to), parseOffer(offer))
         const received = this.receiveOffer(id, parseOffer(offer))
         return 'error' in received ? received.error : undefined
       },
@@ -188,6 +230,7 @@ export class ShareNode extends EventEmitter<{
       cancel: (id, transferId) => {
         const transfer = this.transfer(transferId)
         if (transfer?.peerId === id) this.cancelByPeer(transfer)
+        else if (transfer?.from?.id === id) void this.cancel(transferId)
       },
       finish: (transfer, status, error) => this.finish(transfer, status, error),
       changed: () => this.changed(),
@@ -268,13 +311,15 @@ export class ShareNode extends EventEmitter<{
     for (const [id, peer] of this.peers) {
       const [address] = this.routesTo(id)[0] ?? []
       if (!address && !devices.has(id)) continue
+      const hub = hubOf(id)
       devices.set(id, {
         id,
         name: peer.name,
         kind: isPhone(id) ? 'phone' : 'computer',
         platform: peer.platform,
         online: address !== undefined,
-        encrypted: !isPhone(id) || this.phones.isEncrypted(id),
+        encrypted: !isPhone(id) || (peer.encrypted ?? this.phones.isEncrypted(id)),
+        ...(hub && { through: this.nameOf(hub) }),
         ...(address && { address, via: isTailscaleAddress(address) ? 'tailscale' : 'local' }),
       })
     }
@@ -644,7 +689,7 @@ export class ShareNode extends EventEmitter<{
 
   async forgetPhone(phoneId: string): Promise<void> {
     for (const transfer of this.history.value) {
-      if (transfer.peerId === phoneId) await this.cancel(transfer.id)
+      if (transfer.peerId === phoneId || transfer.from?.id === phoneId) await this.cancel(transfer.id)
     }
     this.peers.delete(phoneId)
     this.untrust(phoneId)
@@ -674,10 +719,10 @@ export class ShareNode extends EventEmitter<{
 
   private startSending(
     peerId: string,
-    plan: SendPlan,
-    sourcePaths: string[],
-    { id = randomUUID(), agent }: { id?: string; agent?: string } = {},
-  ): void {
+    plan: { items: TransferItem[]; files: SharedFile[]; totalBytes: number },
+    sourcePaths: string[] | undefined,
+    { id = randomUUID(), agent, from }: { id?: string; agent?: string; from?: Transfer['from'] } = {},
+  ): Transfer {
     const transfer: Transfer = {
       id,
       direction: 'out',
@@ -690,12 +735,32 @@ export class ShareNode extends EventEmitter<{
       speed: 0,
       status: 'waiting',
       createdAt: Date.now(),
-      sourcePaths,
+      ...(sourcePaths && { sourcePaths }),
       ...(agent && { agent }),
+      ...(from && { from }),
     }
     this.record(transfer)
-    if (isPhone(peerId)) this.phones.send(transfer, plan.files)
+    const hub = hubOf(peerId)
+    if (hub) void this.runThroughHub(transfer, plan.files, hub)
+    else if (isPhone(peerId)) this.phones.send(transfer, plan.files)
     else void this.runOutgoing(transfer, plan.files)
+    return transfer
+  }
+
+  private offerFor(transfer: Transfer, files: SharedFile[]): OfferBody {
+    const { id, items, from } = transfer
+    const phone = from && {
+      ...from,
+      platform: this.phones.platformOf(from.id),
+      encrypted: this.phones.isEncrypted(from.id),
+    }
+    return {
+      id,
+      from: this.describeSelf(),
+      ...(phone && { phone }),
+      items,
+      files: files.map(({ path, size }) => ({ path, size })),
+    }
   }
 
   async sendAgain(id: string): Promise<void> {
@@ -703,19 +768,13 @@ export class ShareNode extends EventEmitter<{
     if (transfer?.sourcePaths) await this.send([transfer.peerId], transfer.sourcePaths)
   }
 
-  private async runOutgoing(transfer: Transfer, files: PlannedFile[]): Promise<void> {
+  private async runOutgoing(transfer: Transfer, files: SharedFile[]): Promise<void> {
     const abort = new AbortController()
     this.outgoing.set(transfer.id, abort)
     let connection: Connection | undefined
     try {
       connection = await this.connectTo(transfer.peerId)
-      const offer: OfferBody = {
-        id: transfer.id,
-        from: this.describeSelf(),
-        items: transfer.items,
-        files: files.map(({ path, size }) => ({ path, size })),
-      }
-      const answer = await connection.json<{ error?: string }>('POST', '/offer', offer, {
+      const answer = await connection.json<{ error?: string }>('POST', '/offer', this.offerFor(transfer, files), {
         signal: abort.signal,
       })
       if (answer.status === 403) return this.finish(transfer, 'declined')
@@ -740,10 +799,204 @@ export class ShareNode extends EventEmitter<{
     }
   }
 
+  /** Offers files to a phone of another computer, and follows what happens there. */
+  private async runThroughHub(transfer: Transfer, files: SharedFile[], hubId: string): Promise<void> {
+    const abort = new AbortController()
+    this.outgoing.set(transfer.id, abort)
+    this.served.set(transfer.id, { hubId, files })
+    let connection: Connection | undefined
+    try {
+      connection = await this.connectTo(hubId)
+      const offer: OfferBody = { ...this.offerFor(transfer, files), to: phoneIdOf(transfer.peerId) }
+      const answer = await connection.follow<RelayStatus>('/offer', offer, abort.signal, (update) => {
+        if (!isOpen(transfer)) return
+        const { status, doneBytes, error } = update
+        if (isSize(doneBytes)) transfer.doneBytes = Math.min(doneBytes, transfer.totalBytes)
+        if (status === 'waiting' || status === 'active') {
+          transfer.status = status
+          this.changed()
+        } else if (status === 'done' || status === 'declined' || status === 'cancelled') {
+          this.finish(transfer, status, error && String(error).slice(0, 200))
+        } else this.finish(transfer, 'failed', String(error ?? 'The connection was lost.').slice(0, 200))
+      })
+      if (answer.status !== 200) {
+        throw new UserError(answer.error ?? `${transfer.peerName} could not take these files.`)
+      }
+      if (isOpen(transfer)) this.finish(transfer, 'failed', 'The connection was lost.')
+    } catch (error) {
+      if (isOpen(transfer)) this.finish(transfer, 'failed', describeError(error))
+    } finally {
+      this.outgoing.delete(transfer.id)
+      this.served.delete(transfer.id)
+      connection?.close()
+    }
+  }
+
+  /** Hands a hub part of a file that was offered to one of its phones. */
+  private async serveFile(peerId: string, id: string, index: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const served = this.served.get(id)
+    const file = served?.hubId === peerId ? served.files[index] : undefined
+    const range = file && parseRange(req.headers.range, file.size)
+    if (!file || !range) return reply(res, 404, { error: 'This file is not offered.' })
+    res.writeHead(200, { 'content-length': range.end - range.start + 1 })
+    // A phone that stops saving ends this early, which is not an error here.
+    await pipeline(openFile(file, range.start, range.end), res).catch(() => res.destroy())
+  }
+
+  // Passing files on
+
+  private targetsFor(phoneId: string): PhoneTarget[] {
+    const others = this.snapshot()
+      .devices.filter(({ id, online }) => online && id !== phoneId)
+      .map(({ id, name, kind, platform, through }) => ({ id, name, kind, platform, through }))
+    const self: PhoneTarget = {
+      id: this.id,
+      name: this.settings.value.name,
+      kind: 'computer',
+      platform: this.describeSelf().platform,
+    }
+    return [self, ...others]
+  }
+
+  /** Offers a phone's files to another device. Nothing is stored here on the way. */
+  private passOnFromPhone(phoneId: string, to: string, offer: OfferBody | undefined): string | undefined {
+    const target = this.targetsFor(phoneId).find(({ id }) => id === to)
+    if (!target) return 'That device is not online any more.'
+    if (this.isFlooding(phoneId)) return 'Too many offers are already waiting.'
+    const files =
+      offer &&
+      relayedFiles(offer.items, offer.files, (index, start, end) => {
+        const stream = this.phones.request(phoneId, offer.id, index, start, end)
+        stream.once('error', (error) => {
+          const transfer = this.transfer(offer.id)
+          // A broken upload can be tried again. A page that does not answer is gone.
+          if (!(error instanceof UserError) || !transfer || !isOpen(transfer)) return
+          this.finish(transfer, 'failed', error.message)
+          this.outgoing.get(offer.id)?.abort()
+        })
+        return stream
+      })
+    if (!files) return 'The offer was not valid.'
+    this.startSending(to, planOf(offer, files), undefined, {
+      id: offer.id,
+      from: { id: phoneId, name: this.nameOf(phoneId) },
+    })
+    return undefined
+  }
+
+  /** Another computer sends something to a phone that is connected here. */
+  private handlePhoneOffer(hubPeerId: string, senderId: string, offer: OfferBody, res: ServerResponse): void {
+    const phoneId = offer.to!
+    if (this.routesTo(phoneId).length === 0) {
+      return reply(res, 404, { error: 'That phone is not connected any more.' })
+    }
+    if (this.isFlooding(senderId)) return reply(res, 429, { error: 'Too many offers are already waiting there.' })
+    let connection: Promise<Connection> | undefined
+    const fetchFile = async (index: number, start: number, end: number, output: PassThrough): Promise<void> => {
+      try {
+        connection ??= this.connectTo(hubPeerId, RELAY_SOCKETS)
+        await (await connection).download(`/files/${offer.id}/${index}`, start, end, output)
+      } catch (error) {
+        connection?.then((open) => open.close()).catch(() => {})
+        connection = undefined
+        output.destroy(error as Error)
+      }
+    }
+    const files = relayedFiles(offer.items, offer.files, (index, start, end): Readable => {
+      const output = new PassThrough({ highWaterMark: CHUNK_BYTES })
+      void fetchFile(index, start, end, output)
+      return output
+    })
+    if (!files || this.transfer(offer.id)) return reply(res, 400, { error: 'The offer was not valid.' })
+
+    const from = { id: senderId, name: this.nameOf(senderId) }
+    res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+    const transfer = this.startSending(phoneId, planOf(offer, files), undefined, { id: offer.id, from })
+    let last = ''
+    const report = (): void => {
+      const { status, doneBytes, error } = transfer
+      const line = JSON.stringify({ status, doneBytes, error } satisfies RelayStatus)
+      if (line !== last && !res.destroyed) res.write(`${line}\n`)
+      last = line
+      if (!isOpen(transfer)) end()
+    }
+    const end = (): void => {
+      this.off('change', report)
+      this.off('finished', report)
+      res.end()
+      connection?.then((open) => open.close()).catch(() => {})
+    }
+    this.on('change', report)
+    this.on('finished', report)
+    res.once('close', () => {
+      if (isOpen(transfer)) this.finish(transfer, 'cancelled', `${from.name} took this back.`)
+    })
+    report()
+  }
+
+  private isFlooding(senderId: string): boolean {
+    const waiting = this.history.value.filter(
+      ({ from, status }) => from?.id === senderId && status === 'waiting',
+    )
+    return waiting.length >= MAX_WAITING_PER_DEVICE
+  }
+
+  /** Tells the other computers which phones can be reached through this one. */
+  private sharePhones(): void {
+    const online = this.phones.list().filter(({ id }) => this.settings.value.visible && this.routesTo(id).length > 0)
+    const phones = online.map(
+      ({ id, name }): SharedPhone => ({
+        id,
+        name,
+        platform: this.phones.platformOf(id),
+        encrypted: this.phones.isEncrypted(id),
+      }),
+    )
+    const list = JSON.stringify(phones)
+    for (const id of this.peers.keys()) {
+      if (isPhone(id)) continue
+      if (this.routesTo(id).length === 0) {
+        this.phonesShared.delete(id)
+        continue
+      }
+      const before = this.phonesShared.get(id)
+      const isNews = list !== (before?.list ?? '[]')
+      const isDue = phones.length > 0 && Date.now() - (before?.at ?? 0) > SHARE_PHONES_MS
+      if (!isNews && !isDue) continue
+      this.phonesShared.set(id, { list, at: Date.now() })
+      // Tried again when it is due. Older versions of Shyrly answer 404, which changes nothing.
+      void this.ask(id, 'POST', '/phones', { phones }).catch(() => {})
+    }
+  }
+
+  private async handlePhones(hubId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const { phones } = ((await readJson(req, 1 << 16)) ?? {}) as { phones?: unknown }
+    if (!Array.isArray(phones) || !phones.every(isSharedPhone)) return reply(res, 400, {})
+    const listed = new Set<string>()
+    for (const phone of phones.slice(0, MAX_SHARED_PHONES)) listed.add(this.seeRemotePhone(hubId, phone, req))
+    for (const [id, peer] of this.peers) {
+      if (hubOf(id) !== hubId || listed.has(id) || peer.routes.size === 0) continue
+      peer.routes.clear()
+      this.changed()
+    }
+    reply(res, 200, {})
+  }
+
+  private seeRemotePhone(hubId: string, phone: SharedPhone, req: IncomingMessage): string {
+    const id = remotePhoneId(phone.id, hubId)
+    this.seePeer(id, { ...phone, port: 0 }, addressOf(req), SHARED_PHONE_TTL_MS)
+    const peer = this.peers.get(id)!
+    if (peer.encrypted !== (phone.encrypted === true)) {
+      peer.encrypted = phone.encrypted === true
+      this.changed()
+    }
+    return id
+  }
+
   private async uploadFile(
     connection: Connection,
     transfer: Transfer,
-    file: PlannedFile,
+    file: SharedFile,
     index: number,
     signal: AbortSignal,
   ): Promise<void> {
@@ -761,7 +1014,7 @@ export class ShareNode extends EventEmitter<{
     })
     if (file.size === 0) count.end()
     else {
-      const reader = createReadStream(file.source, { end: file.size - 1, highWaterMark: CHUNK_BYTES })
+      const reader = openFile(file)
       reader.once('error', (error) => count.destroy(error))
       count.once('close', () => reader.destroy())
       reader.pipe(count)
@@ -812,7 +1065,11 @@ export class ShareNode extends EventEmitter<{
       incoming?.streams.forEach((stream) => stream.destroy())
       return
     }
-    if (isPhone(transfer.peerId)) return this.phones.withdraw(id)
+    if (isPhone(transfer.peerId)) {
+      this.phones.withdraw(id)
+      this.outgoing.get(id)?.abort()
+      return
+    }
     // Tell the receiver first, so it can tell a cancel from a lost connection.
     if (wasActive) {
       await this.ask(transfer.peerId, 'POST', `/transfers/${id}/cancel`).catch(() => {})
@@ -834,9 +1091,13 @@ export class ShareNode extends EventEmitter<{
     }
     if (route === 'POST verify') return this.handleVerify(peerId, id, req, res)
     if (route === 'POST offer') return this.handleOffer(peerId, req, res)
+    if (route === 'POST phones') return this.handlePhones(peerId, req, res)
+    if (route === 'GET files') return this.serveFile(peerId, id ?? '', Number(action), req, res)
 
     const incoming = this.incoming.get(id ?? '')
-    if (area !== 'transfers' || incoming?.transfer.peerId !== peerId) {
+    const sender = incoming?.transfer.peerId
+    // Files of a phone arrive through its hub.
+    if (area !== 'transfers' || !sender || (hubOf(sender) ?? sender) !== peerId) {
       return reply(res, 404, { error: 'Unknown transfer.' })
     }
     if (route === 'GET transfers') return reply(res, 200, { status: incoming.transfer.status })
@@ -862,7 +1123,9 @@ export class ShareNode extends EventEmitter<{
   private async handleOffer(peerId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const offer = parseOffer(await readJson(req, 64 << 20))
     if (offer) this.seeCaller(peerId, offer.from, req)
-    const received = this.receiveOffer(peerId, offer)
+    const senderId = offer?.phone ? this.seeRemotePhone(peerId, offer.phone, req) : peerId
+    if (offer?.to) return this.handlePhoneOffer(peerId, senderId, offer, res)
+    const received = this.receiveOffer(senderId, offer)
     if ('error' in received) return reply(res, received.status, { error: received.error })
     const { transfer, answered } = received
     res.once('close', () => {
@@ -1024,7 +1287,7 @@ export class ShareNode extends EventEmitter<{
 
   private seeCaller(peerId: string, claimed: unknown, req: IncomingMessage): void {
     const { name, platform, port } = (claimed ?? {}) as Partial<Announcement>
-    const address = req.socket.remoteAddress?.replace(/^::ffff:/, '')
+    const address = addressOf(req)
     if (typeof name !== 'string' || !address || !isPort(port)) return
     this.seePeer(peerId, { name, platform: String(platform), port }, address, DIRECT_TTL_MS)
   }
@@ -1046,7 +1309,7 @@ export class ShareNode extends EventEmitter<{
     const expiresAt = Math.max(Date.now() + ttl, routes.get(address)?.expiresAt ?? 0)
     // Keeps insertion order, so a device with two adapters does not flip between them.
     routes.set(address, { port: info.port, expiresAt })
-    this.peers.set(id, { name, platform, routes })
+    this.peers.set(id, { ...known, name, platform, routes })
     if (!wasOnline || known?.name !== name) this.changed()
     const verified = this.settings.value.verified.find((device) => device.id === id)
     if (verified && verified.name !== name) {
@@ -1057,6 +1320,11 @@ export class ShareNode extends EventEmitter<{
 
   private routesTo(id: string): [string, Reachable][] {
     const now = Date.now()
+    const hub = hubOf(id)
+    if (hub) {
+      const [route] = this.peers.get(id)?.routes.values() ?? []
+      return route && route.expiresAt > now ? this.routesTo(hub) : []
+    }
     return (
       [...(this.peers.get(id)?.routes ?? [])]
         .filter(([, route]) => route.expiresAt > now)
@@ -1086,10 +1354,10 @@ export class ShareNode extends EventEmitter<{
     }
   }
 
-  private async connectTo(peerId: string): Promise<Connection> {
+  private async connectTo(peerId: string, maxSockets = 1): Promise<Connection> {
     let failure: unknown = new UserError(`${this.nameOf(peerId)} is offline.`)
     for (const [host, { port }] of this.routesTo(peerId)) {
-      const connection = new Connection(this.identity, { host, port, expectedId: peerId })
+      const connection = new Connection(this.identity, { host, port, expectedId: peerId }, 5000, maxSockets)
       try {
         await connection.json('POST', '/hello', this.describeSelf(), { timeout: 8000 })
         return connection
@@ -1106,10 +1374,15 @@ export class ShareNode extends EventEmitter<{
     throw failure
   }
 
-  private async ask<T>(peerId: string, method: string, path: string): Promise<{ status: number; body: T }> {
+  private async ask<T>(
+    peerId: string,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; body: T }> {
     const connection = await this.connectTo(peerId)
     try {
-      return await connection.json<T>(method, path, undefined, { timeout: 4000 })
+      return await connection.json<T>(method, path, body, { timeout: 4000 })
     } finally {
       connection.close()
     }
@@ -1198,6 +1471,7 @@ export class ShareNode extends EventEmitter<{
         this.changed()
       }
     }
+    this.sharePhones()
     for (const transfer of this.history.value) {
       if (transfer.status !== 'active') continue
       const previous = this.speedMarks.get(transfer.id)
@@ -1236,6 +1510,8 @@ export class ShareNode extends EventEmitter<{
     transfer.speed = 0
     if (error) transfer.error = error
     this.speedMarks.delete(transfer.id)
+    // The sender only keeps files ready while the transfer is open, so they cannot be saved again.
+    if (transfer.from) this.phones.withdraw(transfer.id)
     this.history.save()
     this.changed()
     this.emit('finished', transfer)
@@ -1268,11 +1544,26 @@ const isPort = (port: unknown): port is number =>
 
 const isSize = (size: unknown): size is number => Number.isSafeInteger(size) && (size as number) >= 0
 
+const addressOf = (req: IncomingMessage): string => req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? ''
+
+const isSharedPhone = (value: unknown): value is SharedPhone => {
+  const phone = value as SharedPhone | undefined
+  return isPhoneId(phone?.id) && typeof phone?.name === 'string'
+}
+
+const planOf = ({ items }: OfferBody, files: SharedFile[]) => ({
+  items,
+  files,
+  totalBytes: files.reduce((sum, file) => sum + file.size, 0),
+})
+
 function parseOffer(value: unknown): OfferBody | undefined {
   const offer = value as OfferBody
   const valid =
     typeof offer?.id === 'string' &&
     /^[0-9a-f-]{36}$/.test(offer.id) &&
+    (offer.to === undefined || isPhoneId(offer.to)) &&
+    (offer.phone === undefined || isSharedPhone(offer.phone)) &&
     Array.isArray(offer.files) &&
     offer.files.length > 0 &&
     offer.files.length <= MAX_FILES &&
@@ -1285,6 +1576,8 @@ function parseOffer(value: unknown): OfferBody | undefined {
   return {
     id: offer.id,
     from: offer.from,
+    to: offer.to,
+    phone: offer.phone,
     files: offer.files.map(({ path, size }) => ({ path, size })),
     items: offer.items.map(({ name, kind, size, fileCount }) => ({
       name: name.slice(0, 255),

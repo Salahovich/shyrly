@@ -241,6 +241,8 @@ async function main(): Promise<void> {
     notify(`${peerName} wants to verify this computer`, 'Compare the code on both screens.')
   })
   node.on('finished', (transfer) => {
+    // Files that only pass through are the business of the devices at both ends.
+    if (transfer.from) return
     if (transfer.status === 'done') {
       const title = transfer.direction === 'in' ? 'Received from' : 'Sent to'
       notify(`${title} ${transfer.peerName}`, describe(transfer))

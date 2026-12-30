@@ -1,6 +1,6 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" height="56" alt="Shyrly"></picture>
 
-Share files between the computers on your local network. Drop files on a device, the other side accepts, done. Phones join through their browser. No account and no server.
+Share files between the computers and phones on your local network or tailnet, from any device to any other. Drop files on a device, the other side accepts, done. Phones join through their browser. No account and no server.
 
 **[Download for Windows](https://salahovich.github.io/shyrly/)**
 
@@ -8,7 +8,11 @@ Share files between the computers on your local network. Drop files on a device,
 
 Open Shyrly on two or more computers on the same network. They find each other.
 
-For a phone, choose **Connect phone** and scan the code with its camera. A page opens in the browser, and the phone is in the sidebar while that page is open. It stays connected until you disconnect it in Settings. There are three ways to connect:
+For a phone, choose **Connect phone** and scan the code with its camera. A page opens in the browser, and the phone is in the sidebar while that page is open. It stays connected until you disconnect it in Settings.
+
+The page lists every device that is online: your computers, and the phones connected to any of them. Choose one, add files and press **Send**. A phone reaches the other devices through the computer whose code it scanned, so that computer has to be on. While a phone is sending, its page has to stay open.
+
+There are three ways to connect:
 
 | | Encrypted | Needs |
 | --- | --- | --- |
@@ -77,6 +81,16 @@ The page itself is in `docs`. GitHub Pages publishes every change to it on `mast
 - Port 53533 is HTTPS. It has its own pairing code, which is refused on an unencrypted connection. A phone that moves from HTTP to HTTPS gets a new key.
 
 **Certificates** (`src/core/certificates.ts`): phones only accept a certificate authority, and an authority could vouch for any website. So Shyrly makes one per home network, signs a single certificate for that network's 254 addresses, and never stores the authority's key. The certificate lasts 800 days. The phone downloads the authority over plain HTTP, so its fingerprint has to be compared with the one on the computer.
+
+### From any device to any other
+
+A browser page cannot listen for connections, so the computer a phone is connected to (its hub) passes files on. `src/core/relay.ts` and `src/core/node.ts` do this without storing anything: bytes go from one connection straight into the next.
+
+- **Listing:** computers tell each other which phones are connected to them, over mutual TLS, when that changes and every 15 seconds. Hidden computers do not. A phone of another computer has that computer's fingerprint in its id, so no other computer can speak for it.
+- **From a phone:** the page is told which part of which file is wanted, and uploads just that. The hub passes it to the other computer or phone.
+- **To a phone of another computer:** the offer stays open while the phone's owner decides, and carries the progress back. Tapping Save makes the hub fetch the file from its sender.
+- **Trust:** the receiver always decides. "Always accept" for a computer does not cover the phones connected to it.
+- **Privacy:** the hub's owner sees the names of files that pass through, and could read them. A phone on plain Wi-Fi is not encrypted up to its hub, whoever it sends to.
 
 ### Verifying computers
 
