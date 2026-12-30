@@ -1,7 +1,9 @@
 # Pushing a tag such as v0.5.0 builds the Windows installer and publishes it as a release.
 # The message of the tag becomes the release notes.
 #
-# Started by hand, it only builds: nothing is published, and SignPath uses its test certificate.
+# Pushing to master only tests and builds. Nothing is signed or published.
+#
+# Started by hand, it also only builds, and SignPath uses its test certificate.
 #
 # Signing is off until the repository has the variable SIGNPATH_ORGANIZATION_ID and the secret
 # SIGNPATH_API_TOKEN. See .signpath/README.md.
@@ -9,6 +11,7 @@ name: Release
 
 on:
   push:
+    branches: [master]
     tags: ['v*']
   workflow_dispatch:
 
@@ -17,8 +20,8 @@ permissions:
   actions: read
 
 env:
-  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-  SIGNING_POLICY: ${{ github.event_name == 'push' && 'release-signing' || 'test-signing' }}
+  SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+  SIGNING_POLICY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
 
 jobs:
   windows:
@@ -31,13 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The checkout leaves out the message of the tag
-      - if: github.event_name == 'push'
+      - if: github.ref_type == 'tag'
         run: git fetch --force origin "$GITHUB_REF:$GITHUB_REF"
       - name: Read the version
         id: app
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: The tag is the version in package.json
-        if: github.event_name == 'push'
+        if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v${{ steps.app.outputs.version }}"
       - uses: actions/setup-node@v7
         with:
@@ -110,7 +113,7 @@ jobs:
           }
 
       - name: Publish
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" dist/Shyrly-Setup.exe --verify-tag --title "Shyrly ${GITHUB_REF_NAME#v}" --notes-from-tag
         env:
           GH_TOKEN: ${{ github.token }}
